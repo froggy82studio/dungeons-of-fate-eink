@@ -1,0 +1,8 @@
+{
+  "name": "E-ink Подземелья Судьбы",
+  "description": "Интерактивная книга-игра с кубиками и гиперссылками\n«Переверните страницу, бросьте шестигранные кости и впишите своё имя в Лист приключенца...»",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

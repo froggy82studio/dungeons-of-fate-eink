@@ -1,0 +1,135 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "PT Serif", Georgia, "Times New Roman", serif;
+  --font-display: "Oswald", "Arial Narrow", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-sans: "PT Serif", Georgia, serif;
+
+  /* Откалиброванная 4-ступенчатая шкала чистого нейтрального серого
+     для 6" E Ink Carta 1300 (ONYX BOOX Darwin X, SNOW Field) */
+  --color-paper: #FFFFFF;
+  --color-sheet: #F2F2F2;
+  --color-divider: #D9D9D9;
+  --color-muted: #404040;
+  --color-ink: #000000;
+  --color-wax: #000000;
+  --color-stamp: #000000;
+  --color-graphite: #404040;
+}
+
+:root {
+  --paper-bg: #FFFFFF;
+  --sheet-bg: #F2F2F2;
+  --eink-divider: #D9D9D9;
+  --eink-muted: #404040;
+  --ink-primary: #000000;
+  --accent-wax: #000000;
+  --accent-stamp: #000000;
+  --ink-muted: #404040;
+}
+
+/* Глобальная защита от E-Ink Ghosting на ONYX BOOX Darwin X (Carta 1300 + SNOW Field):
+   все переходы, анимации, тени и размытия отключены (0ms, отрисовка за 1 кадр). */
+*,
+*::before,
+*::after {
+  transition-duration: 0ms !important;
+  transition-delay: 0ms !important;
+  animation-duration: 0ms !important;
+  animation-delay: 0ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+  backdrop-filter: none !important;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-serif);
+    background-color: #FFFFFF;
+    color: #000000;
+    color-scheme: light;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    background-color: #FFFFFF;
+    background-image: none;
+    color: #000000;
+    min-height: 100vh;
+  }
+}
+
+/* Основной книжный лист: чистый белый #FFFFFF без шума и градиентов */
+.book-paper {
+  background-color: #FFFFFF;
+  background-image: none;
+  color: #000000;
+}
+
+/* Второстепенная плашка / карточка: светлый нейтральный серый #F2F2F2 */
+.book-sheet {
+  background-color: #F2F2F2;
+  background-image: none;
+  color: #000000;
+}
+
+/* Буквица первого абзаца: глубокая чёрная заглавная буква высотой в 3 строки */
+.book-dropcap::first-letter {
+  float: left;
+  font-family: var(--font-serif);
+  font-weight: 700;
+  font-size: 3.35rem;
+  line-height: 0.82;
+  padding-top: 0.14rem;
+  padding-right: 0.55rem;
+  padding-bottom: 0.08rem;
+  color: #000000;
+}
+
+/* Чёткие высококонтрастные двойные типографские рамки без теней */
+.book-frame-double,
+.book-frame-wax,
+.book-frame-stamp {
+  border: 4px double #000000;
+}
+
+/* Чёткие разделительные линии Carta 1300 */
+.book-rule-top {
+  border-top: 2px solid #000000;
+}
+
+.book-rule-bottom {
+  border-bottom: 2px solid #000000;
+}
+
+/* Инверсия варианта выбора при фокусировке правой физической кнопкой в конце параграфа */
+button[data-eink-hardware-focused="true"] {
+  background-color: #000000 !important;
+  color: #FFFFFF !important;
+  border-color: #000000 !important;
+  outline: 2px solid #000000;
+  outline-offset: 2px;
+}
+
+button[data-eink-hardware-focused="true"] * {
+  color: #FFFFFF !important;
+  border-color: #FFFFFF !important;
+}
+
+/* Скрытие полосы прокрутки для карусели карточек книг */
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Безопасный нижний отступ */
+.pb-safe-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+}
