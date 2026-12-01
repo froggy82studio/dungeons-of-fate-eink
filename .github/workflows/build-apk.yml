@@ -25,13 +25,13 @@ jobs:
 
       - name: Install dependencies and build web app
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
 
       - name: Add Capacitor and build APK
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android
-          npx cap init "Подземелья Судьбы E-Ink" "ru.froggy82.gamebook.eink" --web-dir=dist
+          npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
+          npx cap init "DungeonsOfFateEInk" "ru.froggy82.gamebook.eink" --web-dir=dist
           npx cap add android
           npx cap sync android
           cd android && chmod +x gradlew && ./gradlew assembleDebug
