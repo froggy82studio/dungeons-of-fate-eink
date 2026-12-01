@@ -31,7 +31,13 @@ jobs:
       - name: Add Capacitor and build APK
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
-          npx cap init "DungeonsOfFateEInk" "ru.froggy82.gamebook.eink" --web-dir=dist
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "ru.froggy82.gamebook.eink",
+            "appName": "DungeonsOfFateEInk",
+            "webDir": "dist"
+          }
+          EOF
           npx cap add android
           npx cap sync android
           cd android && chmod +x gradlew && ./gradlew assembleDebug
