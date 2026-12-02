@@ -526,9 +526,40 @@ export const RANDOM_THEME_COMPLICATIONS: readonly string[] = [
   'до наступления рассвета третьей ночи зимнего солнцестояния',
 ];
 
+export const RANDOM_THEME_LOCATIONS_EN: readonly string[] = [
+  'inside flooded gothic catacombs beneath a raven castle',
+  'amidst a graveyard of flying galleons near a stormy reef',
+  'in the shattered mirror halls of a burned noble manor',
+  'under the clockwork domes of a cliffside mechanical observatory',
+  'in deep subterranean mine shafts of an iron fortress',
+  'along misty marshland causeways with dead gnarled willows',
+  'in crystal caverns beneath the roots of an ancient world-tree',
+  'on the deck of an airborne steam fortress shaped like a gargoyle',
+  'inside a labyrinth of giant clockwork gears beneath an old capital',
+  'among basalt spires of a desert oasis of a brass serpent',
+  'in ruined abbey crypts on a dark tidal island',
+  'beneath the frozen star-forge dome of the ancients',
+];
+
+export const RANDOM_THEME_MISSIONS_EN: readonly string[] = [
+  'a hooded adventurer searching with a lantern for lost astronomers',
+  'a lone warrior reaching for a fractured royal scepter',
+  'breaking a cursed arcane seal on an ancient wizard altar',
+  'rescuing a chained chronicler and a locked iron grimoire',
+  'confronting an awakening ancient iron colossus',
+  'intercepting a black alchemical ark carried by shadowy figures',
+  'extinguishing a crimson beacon of a spectral legion',
+  'uncovering an ashen moon cult ritual in hooded cloaks',
+  'claiming the glowing core of a fallen star inside an arcane reactor',
+  'dueling an armored skeleton guardian before a bone throne',
+  'sealing a shadowy rift between stone pillars',
+  'activating a towering ancient bronze chronometer',
+];
+
 export interface GeneratedQuestTheme {
   readonly title: string;
   readonly theme: string;
+  readonly coverPromptEn: string;
 }
 
 function pickDeckIndex(deckLength: number, rng: RandomGenerator): number {
@@ -921,9 +952,11 @@ export function generateRandomQuestTheme(
   }
 
   const title = buildCombinatorialBookTitle(mIdx, lIdx, cIdx);
+  const coverPromptEn = `${RANDOM_THEME_MISSIONS_EN[mIdx]} ${RANDOM_THEME_LOCATIONS_EN[lIdx]}`;
   return {
     title,
     theme,
+    coverPromptEn,
   };
 }
 

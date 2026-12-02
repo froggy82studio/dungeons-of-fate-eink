@@ -40,6 +40,7 @@ jobs:
           EOF
           npx cap add android
           npx cap sync android
+          npx --yes @capacitor/assets generate --android --iconBackgroundColor '#ffffff' --iconBackgroundColorDark '#ffffff' --splashBackgroundColor '#ffffff' --splashBackgroundColorDark '#ffffff'
           cat << 'EOF' >> android/app/build.gradle
           dependencies {
               implementation(platform("org.jetbrains.kotlin:kotlin-bom:1.8.22"))

@@ -26,6 +26,7 @@ export const IMAGE_MODEL_CANDIDATES = [
 
 export const POLLINATIONS_IMAGE_BASE_URL = 'https://image.pollinations.ai/prompt';
 export const POLLINATIONS_PROXY_PATH = '/api/pollinations-image';
+export const POLLINATIONS_PROMPT_MAX_LENGTH = 750;
 export const POLLINATIONS_TIMEOUT_MS = 10_000;
 export const POLLINATIONS_COOLDOWN_MS = 46_000;
 export const POLLINATIONS_COVER_DIMENSIONS = { width: 768, height: 1024 } as const;
@@ -95,57 +96,107 @@ function setBoundedCacheEntry(cache: Map<string, string>, key: string, value: st
 }
 
 export const CLASSIC_90S_BOOK_COVER_STYLE_FORMULA =
-  'Classic late-1980s and early-1990s fantasy book cover painting in the style of Larry Elmore and Michael Whelan, traditional oil and gouache illustration, dramatic chiaroscuro lighting, rich textured brushwork, slightly aged offset print color palette, no text, no borders';
+  '1990s dark fantasy gamebook cover composition in the dramatic style of Larry Elmore and Michael Whelan, detailed pen-and-ink woodcut engraving, crisp black ink hatching';
+
+export const BOOK_COVER_PROMPT_SUFFIX =
+  'IMPORTANT: Pure black ink on pure white #FFFFFF paper, NO text, NO letters, NO borders.';
+
+export const PARAGRAPH_ENGRAVING_PROMPT_SUFFIX =
+  'IMPORTANT: Pure black ink only, NO color, NO gray wash, NO frame, NO text, NO borders.';
+
+/**
+ * Аккуратно обрезает строку по границе слова, укладываясь строго в `maxLength`.
+ */
+export function truncatePromptAtWordBoundary(text: string, maxLength: number): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (maxLength <= 0) {
+    return '';
+  }
+  if (normalized.length <= maxLength) {
+    return normalized;
+  }
+  if (maxLength <= 3) {
+    return normalized.slice(0, maxLength);
+  }
+  const sliceLimit = maxLength - 3;
+  const rawCut = normalized.slice(0, sliceLimit);
+  const lastSpace = rawCut.lastIndexOf(' ');
+  const cleanCut =
+    lastSpace >= Math.floor(sliceLimit * 0.5)
+      ? rawCut.slice(0, lastSpace).trimEnd()
+      : rawCut.trimEnd();
+  return `${cleanCut}...`;
+}
+
+function assembleBudgetedPrompt(params: {
+  readonly prefix: string;
+  readonly scene: string;
+  readonly suffix: string;
+  readonly maxLength?: number;
+}): string {
+  const limit = params.maxLength ?? POLLINATIONS_PROMPT_MAX_LENGTH;
+  const prefix = params.prefix.replace(/\s+/g, ' ').trim();
+  const suffix = params.suffix.replace(/\s+/g, ' ').trim();
+  const cleanScene = params.scene.replace(/\s+/g, ' ').replace(/[.]+$/, '').trim();
+
+  // Формат: `${prefix} Scene: ${trimmedScene}. ${suffix}`
+  const fixedOverhead = prefix.length + ' Scene: '.length + '. '.length + suffix.length;
+  const availableSceneChars = Math.max(0, limit - fixedOverhead);
+  const trimmedScene = truncatePromptAtWordBoundary(cleanScene, availableSceneChars);
+
+  const combined =
+    trimmedScene.length > 0
+      ? `${prefix} Scene: ${trimmedScene}. ${suffix}`
+      : `${prefix} ${suffix}`;
+
+  return combined.length <= limit ? combined : combined.slice(0, limit);
+}
 
 /**
  * Формирует промпт для обложки книги-игры, сочетая строгий тушевый стиль для E-Ink
- * на чисто белой бумаге `#FFFFFF` и композицию классической фэнтези-иллюстрации 1990-х.
+ * на чисто белой бумаге `#FFFFFF` и драматическую композицию фэнтези-обложек 1990-х.
+ * Гарантированно укладывается в `750` символов, обрезая при необходимости только описание сцены
+ * по границе слова и никогда не затрагивая финальные ограничения (`NO text, NO borders`).
  */
 export function buildBookCoverPrompt(questPassport: QuestPassport): string {
   const baseScene =
     questPassport.coverPrompt && questPassport.coverPrompt.trim().length > 0
       ? questPassport.coverPrompt.trim()
-      : `Dark fantasy adventure scene inspired by "${questPassport.title}": ${questPassport.premise}`;
+      : `${questPassport.title}: ${questPassport.premise}`;
 
-  return [
-    `${STRICT_EINK_STYLE_CLAUSE}.`,
-    `${CLASSIC_90S_BOOK_COVER_STYLE_FORMULA}.`,
-    `Scene: ${baseScene}.`,
-    'IMPORTANT: Pure black ink engraving illustration on pure white #FFFFFF paper, NO text, NO letters, NO typography, NO logos, NO borders.',
-  ].join(' ');
+  return assembleBudgetedPrompt({
+    prefix: `${STRICT_EINK_STYLE_CLAUSE}. ${CLASSIC_90S_BOOK_COVER_STYLE_FORMULA}.`,
+    scene: baseScene,
+    suffix: BOOK_COVER_PROMPT_SUFFIX,
+    maxLength: POLLINATIONS_PROMPT_MAX_LENGTH,
+  });
 }
 
 export const ULTRA_WIDE_ENGRAVING_HEADPIECE_PROMPT =
-  'ultra-wide horizontal panoramic woodcut ink engraving book headpiece on pure white background, isolated black ink line art with delicate cross-hatching, edges fading naturally into white paper, no frame, no border, no text';
+  '1990s fantasy gamebook ultra-wide panoramic pen-and-ink woodcut engraving headpiece isolated on pure white #FFFFFF paper, delicate cross-hatching fading into white edges';
 
 /**
- * Формирует панорамный промпт для внутренней книжной заставки параграфа в режиме E-Ink:
- * всегда генерирует высококонтрастную панорамную чёрно-белую тушевую гравюру-заставку без рамки
- * на чистом белом фоне `#FFFFFF`.
+ * Формирует панорамный промпт для внутренней книжной заставки параграфа в режиме E-Ink
+ * строго в пределах 750 символов (~261 символ каркаса + описание сцены без повторов и кириллицы).
  */
 export function buildParagraphIllustrationPrompt(
   paragraph: Pick<
     StoryParagraph,
     'number' | 'title' | 'content' | 'illustrationPrompt' | 'isMajorEvent'
   >,
-  questPassport?: QuestPassport,
+  _questPassport?: QuestPassport,
 ): string {
   const sceneDescription =
     paragraph.illustrationPrompt && paragraph.illustrationPrompt.trim().length > 0
       ? paragraph.illustrationPrompt.trim()
-      : `Fantasy dungeon scene from chapter ${paragraph.number}${
-          questPassport ? ` of "${questPassport.title}"` : ''
-        }`;
+      : `Fantasy dungeon scene from chapter ${paragraph.number}`;
 
-  return [
-    `${STRICT_EINK_STYLE_CLAUSE}.`,
-    `${ULTRA_WIDE_ENGRAVING_HEADPIECE_PROMPT}.`,
-    'wide horizontal panoramic woodcut ink engraving book headpiece illustration showing key details of the scene, high-contrast black ink on pure white paper #FFFFFF, no text.',
-    'Style: Classic 1990s fantasy gamebook interior black-and-white pen and ink woodcut engraving illustration optimized for E-Ink display.',
-    `Scene: ${sceneDescription}.`,
-    'Detailed crosshatching, fine black ink linework on pure white background, edges fading naturally into white paper, medieval woodblock print aesthetic.',
-    'IMPORTANT: Pure black ink line art only, NO color, NO gray wash, NO text, NO letters, NO numbers, NO watermarks, NO frame, NO borders.',
-  ].join(' ');
+  return assembleBudgetedPrompt({
+    prefix: `${ULTRA_WIDE_ENGRAVING_HEADPIECE_PROMPT}.`,
+    scene: sceneDescription,
+    suffix: PARAGRAPH_ENGRAVING_PROMPT_SUFFIX,
+    maxLength: POLLINATIONS_PROMPT_MAX_LENGTH,
+  });
 }
 
 /**
@@ -580,7 +631,10 @@ export function buildPollinationsImageUrl(params: {
   readonly height: number;
   readonly seed: number;
 }): string {
-  const sanitizedPrompt = params.prompt.replace(/\s+/g, ' ').trim().slice(0, 750);
+  const sanitizedPrompt = params.prompt
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, POLLINATIONS_PROMPT_MAX_LENGTH);
   const encodedPrompt = encodeURIComponent(sanitizedPrompt);
   const width = Math.max(64, Math.round(params.width));
   const height = Math.max(64, Math.round(params.height));
@@ -598,7 +652,10 @@ export function buildPollinationsProxyUrl(params: {
   readonly height: number;
   readonly seed: number;
 }): string {
-  const sanitizedPrompt = params.prompt.replace(/\s+/g, ' ').trim().slice(0, 750);
+  const sanitizedPrompt = params.prompt
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, POLLINATIONS_PROMPT_MAX_LENGTH);
   const width = Math.max(64, Math.round(params.width));
   const height = Math.max(64, Math.round(params.height));
   const seed = Math.max(1, Math.round(Math.abs(params.seed)));

@@ -1081,3 +1081,118 @@ test('Спецификация 007 (T084): масштабирование шри
   assert.equal(evaluatePinchFontZoom(100, 115), null); // внутри мёртвой зоны (< 28px)
   assert.equal(evaluatePinchFontZoom(0, 100), null);
 });
+
+test('deviceInfo: определение модели электронной книги из Capacitor Device API и формирование заголовка E-Ink Edition', async () => {
+  const {
+    EINK_EDITION_BASE_LABEL,
+    detectEinkDeviceModel,
+    formatDeviceModelName,
+    formatEinkEditionHeader,
+    parseAndroidModelFromUserAgent,
+  } = await import('./deviceInfo');
+
+  assert.equal(EINK_EDITION_BASE_LABEL, 'E-Ink Edition');
+
+  // 1. Форматирование производителя и модели из android.os.Build без дублирования
+  assert.equal(
+    formatDeviceModelName({ manufacturer: 'ONYX', model: 'Darwin X', platform: 'android' }),
+    'ONYX Darwin X',
+  );
+  assert.equal(
+    formatDeviceModelName({
+      manufacturer: 'ONYX',
+      model: 'ONYX BOOX Darwin X',
+      platform: 'android',
+    }),
+    'ONYX BOOX Darwin X',
+  );
+  assert.equal(
+    formatDeviceModelName({
+      manufacturer: 'PocketBook',
+      model: 'PB743G',
+      platform: 'android',
+    }),
+    'PocketBook PB743G',
+  );
+  assert.equal(
+    formatDeviceModelName({
+      manufacturer: 'unknown',
+      model: 'unknown',
+      platform: 'android',
+    }),
+    null,
+  );
+  // На десктопном веб-браузере общие названия ОС игнорируются
+  assert.equal(
+    formatDeviceModelName({
+      manufacturer: 'Apple Computer, Inc.',
+      model: 'Macintosh',
+      platform: 'web',
+    }),
+    null,
+  );
+
+  // 2. Заголовок в верхней шапке
+  assert.equal(formatEinkEditionHeader(null), 'E-Ink Edition');
+  assert.equal(formatEinkEditionHeader(''), 'E-Ink Edition');
+  assert.equal(formatEinkEditionHeader('unknown'), 'E-Ink Edition');
+  assert.equal(formatEinkEditionHeader('ONYX BOOX Poke 5'), 'E-Ink Edition · ONYX BOOX Poke 5');
+
+  // 3. Fallback из Android User-Agent (включая отсев редуцированного маркера 'K')
+  assert.equal(
+    parseAndroidModelFromUserAgent(
+      'Mozilla/5.0 (Linux; Android 11; ONYX BOOX Darwin X Build/RKQ1.211119.001) AppleWebKit/537.36',
+    ),
+    'ONYX BOOX Darwin X',
+  );
+  assert.equal(
+    parseAndroidModelFromUserAgent(
+      'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
+    ),
+    null,
+  );
+
+  // 4. detectEinkDeviceModel: приоритет Capacitor Android, затем Client Hints, затем User-Agent
+  const fromCapacitor = await detectEinkDeviceModel({
+    getDeviceInfo: async () => ({
+      manufacturer: 'ONYX',
+      model: 'BOOX Palma',
+      platform: 'android',
+    }),
+    getHighEntropyModel: async () => 'IgnoredHint',
+    userAgent: 'Mozilla/5.0 (Linux; Android 11; FallbackModel) AppleWebKit/537.36',
+  });
+  assert.equal(fromCapacitor, 'ONYX BOOX Palma');
+
+  const fromFallbackAfterError = await detectEinkDeviceModel({
+    getDeviceInfo: async () => {
+      throw new Error('Plugin unavailable');
+    },
+    getHighEntropyModel: async () => 'BOOX Leaf 2',
+    userAgent: '',
+  });
+  assert.equal(fromFallbackAfterError, 'BOOX Leaf 2');
+
+  const fromUaFallback = await detectEinkDeviceModel({
+    getDeviceInfo: async () => ({
+      manufacturer: '',
+      model: 'Linux x86_64',
+      platform: 'web',
+    }),
+    getHighEntropyModel: async () => '',
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 12; PocketBook InkPad Color 3; wv) AppleWebKit/537.36',
+  });
+  assert.equal(fromUaFallback, 'PocketBook InkPad Color 3');
+
+  const nothingDetected = await detectEinkDeviceModel({
+    getDeviceInfo: async () => ({
+      manufacturer: 'Google Inc.',
+      model: 'Macintosh',
+      platform: 'web',
+    }),
+    getHighEntropyModel: async () => undefined,
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+  });
+  assert.equal(nothingDetected, null);
+});

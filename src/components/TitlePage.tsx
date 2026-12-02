@@ -26,6 +26,7 @@ import {
   subscribeToApiKeyRejection,
 } from '../services/apiKeyManager';
 import { generateBookCoverIllustrationDetailed } from '../services/imageGenerator';
+import { detectEinkDeviceModel, formatEinkEditionHeader } from '../utils/deviceInfo';
 import { EINK_HARDWARE_HINT_TEXT } from '../utils/einkHardwareKeys';
 import {
   CUSTOM_DEFAULT_COVER_IMAGE_PATH,
@@ -84,6 +85,7 @@ export function TitlePage({
   );
   const [useCustomTheme, setUseCustomTheme] = useState<boolean>(false);
   const [customThemeLine, setCustomThemeLine] = useState<string>('');
+  const [customCoverPromptEn, setCustomCoverPromptEn] = useState<string>('');
   const [activeShelfTab, setActiveShelfTab] = useState<'presets' | 'saved'>('presets');
   const [savedBooks, setSavedBooks] = useState<readonly SavedCustomBook[]>(() =>
     loadSavedCustomBooks(),
@@ -111,6 +113,19 @@ export function TitlePage({
   const [coverUrlsByKey, setCoverUrlsByKey] = useState<Readonly<Record<string, string>>>({});
   const [isGeneratingCover, setIsGeneratingCover] = useState<boolean>(false);
   const [coverBillingNotice, setCoverBillingNotice] = useState<string | null>(null);
+  const [deviceModelLabel, setDeviceModelLabel] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    void detectEinkDeviceModel().then((detectedModel) => {
+      if (mounted && detectedModel) {
+        setDeviceModelLabel(detectedModel);
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -197,6 +212,7 @@ export function TitlePage({
     const generated = generateRandomQuestTheme(customThemeLine);
     setUseCustomTheme(true);
     setCustomThemeLine(generated.theme);
+    setCustomCoverPromptEn(generated.coverPromptEn);
     setCoverBillingNotice(null);
   };
 
@@ -212,7 +228,7 @@ export function TitlePage({
     id: 'custom-quest',
     title: deriveBookTitleFromTheme(cleanCustomThemeLine),
     premise: cleanCustomThemeLine,
-    coverPrompt: `Dark 1990s fantasy book cover scene for quest: ${cleanCustomThemeLine}`,
+    coverPrompt: customCoverPromptEn.trim() || cleanCustomThemeLine,
     coverImageUrl: uniqueGeneratedCoverUrl ?? CUSTOM_DEFAULT_COVER_IMAGE_PATH,
   };
 
@@ -407,8 +423,11 @@ export function TitlePage({
         {/* Компактная шапка подключения ключа (без кнопки звука) */}
         <header className="pb-2 border-b-2 border-[#000000] flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] tracking-wider uppercase text-[#404040] font-[var(--font-display)] font-bold">
-              E-Ink Edition · ONYX BOOX Darwin X
+            <span
+              data-testid="eink-edition-header"
+              className="text-[11px] tracking-wider uppercase text-[#404040] font-[var(--font-display)] font-bold"
+            >
+              {formatEinkEditionHeader(deviceModelLabel)}
             </span>
             {onOpenBookmarks && (
               <button
@@ -910,6 +929,7 @@ export function TitlePage({
                   value={customThemeLine}
                   onChange={(e) => {
                     setCustomThemeLine(e.target.value);
+                    setCustomCoverPromptEn('');
                     setCoverBillingNotice(null);
                   }}
                   placeholder="Например: Поиск экспедиции в катакомбах под Замком Ворона"

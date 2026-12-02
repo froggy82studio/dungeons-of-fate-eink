@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { KeyValueStorage } from '../types/game';
-import { createInitialGameState } from '../utils/gameEngine';
+import { createInitialGameState, generateRandomQuestTheme } from '../utils/gameEngine';
 import {
   checkHasSelectedApiKey,
   clearStoredCustomApiKey,
@@ -54,6 +54,7 @@ import {
   POLLINATIONS_COVER_DIMENSIONS,
   POLLINATIONS_ENGRAVING_DIMENSIONS,
   POLLINATIONS_MAX_COLORFUL_PIXEL_RATIO,
+  POLLINATIONS_PROMPT_MAX_LENGTH,
   POLLINATIONS_PROXY_PATH,
   POLLINATIONS_TIMEOUT_MS,
   quantizeRgbaToEink16Grayscale,
@@ -427,7 +428,31 @@ test('T030: imageGenerator использует трёхступенчатый �
   assert.ok(coverPrompt.includes(STRICT_EINK_STYLE_CLAUSE));
   assert.ok(coverPrompt.includes('1990s'));
   assert.ok(coverPrompt.includes('Larry Elmore'));
-  assert.ok(coverPrompt.includes('NO text'));
+  assert.ok(coverPrompt.endsWith('NO text, NO letters, NO borders.'));
+  assert.ok(coverPrompt.length <= POLLINATIONS_PROMPT_MAX_LENGTH);
+  assert.equal(/\b(oil|gouache|color palette)\b/i.test(coverPrompt), false);
+
+  // Длинная завязка урезается по границе слова до сборки и никогда не обрезает хвост с запретами
+  const oversizedCoverPrompt = buildBookCoverPrompt({
+    ...initialState.questPassport,
+    coverPrompt:
+      'Ancient sunken cathedral hall filled with towering bone arches and ghostly knights marching in endless rows under flickering torchlight while dark waters rise across the carved flagstones ' +
+      'toward a shattered obsidian altar guarded by a winged bronze gargoyle statue holding an iron crown and broken sword',
+  });
+  assert.ok(oversizedCoverPrompt.length <= POLLINATIONS_PROMPT_MAX_LENGTH);
+  assert.ok(oversizedCoverPrompt.endsWith('NO text, NO letters, NO borders.'));
+
+  // Случайная завязка формирует лаконичный английский coverPromptEn, дающий короткий валидный промт
+  const randomTheme = generateRandomQuestTheme();
+  assert.ok(randomTheme.coverPromptEn.length > 20 && randomTheme.coverPromptEn.length < 180);
+  const randomCoverPrompt = buildBookCoverPrompt({
+    id: 'custom-quest',
+    title: randomTheme.title,
+    premise: randomTheme.theme,
+    coverPrompt: randomTheme.coverPromptEn,
+  });
+  assert.ok(randomCoverPrompt.length <= 650);
+  assert.ok(randomCoverPrompt.endsWith('NO text, NO letters, NO borders.'));
 
   const pollinationsSampleUrl = buildPollinationsImageUrl({
     prompt: coverPrompt,
@@ -446,25 +471,36 @@ test('T030: imageGenerator использует трёхступенчатый �
   });
   assert.ok(
     engravingPrompt.includes(
-      'ultra-wide horizontal panoramic woodcut ink engraving book headpiece on pure white background, isolated black ink line art with delicate cross-hatching, edges fading naturally into white paper, no frame, no border, no text',
+      '1990s fantasy gamebook ultra-wide panoramic pen-and-ink woodcut engraving headpiece isolated on pure white #FFFFFF paper',
     ),
   );
-  assert.ok(engravingPrompt.includes('black-and-white pen and ink woodcut engraving'));
+  assert.ok(engravingPrompt.length <= 420);
+  assert.ok(engravingPrompt.endsWith('NO frame, NO text, NO borders.'));
+
+  // Фолбэк без illustrationPrompt не добавляет русское название книги в промт для Pollinations
+  const fallbackEngravingPrompt = buildParagraphIllustrationPrompt(
+    {
+      number: 7,
+      content: ['Тихий зал.'],
+      isMajorEvent: false,
+    },
+    initialState.questPassport,
+  );
+  assert.equal(/[а-яё]/i.test(fallbackEngravingPrompt), false);
+  assert.ok(fallbackEngravingPrompt.includes('Scene: Fantasy dungeon scene from chapter 7.'));
 
   const majorSceneEngravingPrompt = buildParagraphIllustrationPrompt({
     number: 85,
     content: ['Страж поднимает меч.'],
-    illustrationPrompt: 'Armored skeleton guardian before a royal throne',
+    illustrationPrompt:
+      'Armored skeleton guardian before a royal throne surrounded by ruined pillars, shattered banners, and piles of ancient shields ' +
+      'extending across a vast cavernous hall filled with shadows and carved stone stairs descending into forgotten vaults below the citadel ' +
+      'while ancient iron braziers cast long jagged shadows across cracked marble steps and fallen statues along the gallery walls',
     isMajorEvent: true,
   });
-  assert.ok(
-    majorSceneEngravingPrompt.includes(
-      'ultra-wide horizontal panoramic woodcut ink engraving book headpiece on pure white background',
-    ),
-  );
-  assert.ok(
-    majorSceneEngravingPrompt.includes('black-and-white pen and ink woodcut engraving'),
-  );
+  assert.ok(majorSceneEngravingPrompt.includes('1990s fantasy gamebook ultra-wide panoramic'));
+  assert.ok(majorSceneEngravingPrompt.length <= POLLINATIONS_PROMPT_MAX_LENGTH);
+  assert.ok(majorSceneEngravingPrompt.endsWith('NO frame, NO text, NO borders.'));
 
   // Проверка извлечения inlineData из структуры ответа @google/genai
   const extracted = extractInlineImageFromResponse({
