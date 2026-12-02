@@ -32,23 +32,35 @@ import {
   buildBookCoverPrompt,
   buildParagraphIllustrationPrompt,
   buildPollinationsImageUrl,
+  buildPollinationsProxyUrl,
   calculateEinkTargetDimensions,
   clearIllustrationCache,
   compressImageForEink,
   EINK_COMPRESSION_QUALITY,
   EINK_COVER_MAX_WIDTH_PX,
   EINK_ENGRAVING_MAX_WIDTH_PX,
+  EINK_WHITE_THRESHOLD,
   extractInlineImageFromResponse,
   generateBookCoverIllustration,
+  generateBookCoverIllustrationDetailed,
   generateParagraphIllustration,
   IMAGE_MODEL_CANDIDATES,
   isGeminiImageFallbackError,
+  isPollinationsColorfulPlaceholderRgba,
+  isPollinationsPlaceholderRgba,
   MAX_ILLUSTRATION_WIDTH_PX,
+  POLLINATIONS_COLOR_SATURATION_THRESHOLD,
+  POLLINATIONS_COOLDOWN_MS,
   POLLINATIONS_COVER_DIMENSIONS,
   POLLINATIONS_ENGRAVING_DIMENSIONS,
+  POLLINATIONS_MAX_COLORFUL_PIXEL_RATIO,
+  POLLINATIONS_PROXY_PATH,
   POLLINATIONS_TIMEOUT_MS,
   quantizeRgbaToEink16Grayscale,
+  resetPollinationsCooldown,
+  STRICT_EINK_STYLE_CLAUSE,
 } from './imageGenerator';
+import { createAppServer } from '../../server';
 
 function createMemoryStorage(): KeyValueStorage {
   const map = new Map<string, string>();
@@ -379,11 +391,15 @@ test('T030: imageGenerator использует трёхступенчатый �
     height: 200,
   });
 
-  // Проверка квантования в чистые 16 градаций серого (кратные 17, alpha=255)
+  // Проверка квантования Carta 1300 в чистые 16 градаций серого (кратные 17, alpha=255):
+  // светлые тона > 165 уходят строго в 255 (#FFFFFF), тёмные углубляются в тушевый штрих
+  assert.equal(EINK_WHITE_THRESHOLD, 165);
+  assert.equal(POLLINATIONS_COOLDOWN_MS, 46_000);
   const samplePixels = new Uint8ClampedArray([
-    10, 10, 10, 200, // почти чёрный -> 0
-    250, 240, 245, 128, // почти белый -> 255
-    180, 90, 40, 255, // цветной пиксель -> ровный серый шаг, кратный 17
+    10, 10, 10, 200, // тёмный штрих -> 0
+    180, 180, 180, 255, // серый фон (> 165) -> 255 (#FFFFFF)
+    250, 240, 245, 128, // почти белый -> 255 (#FFFFFF)
+    120, 70, 35, 255, // тёмно-средний тон -> шаг 17
   ]);
   quantizeRgbaToEink16Grayscale(samplePixels);
   for (let i = 0; i < samplePixels.length; i += 4) {
@@ -394,6 +410,7 @@ test('T030: imageGenerator использует трёхступенчатый �
   }
   assert.equal(samplePixels[0], 0);
   assert.equal(samplePixels[4], 255);
+  assert.equal(samplePixels[8], 255);
 
   // В среде Node.js без DOM compressImageForEink безопасно возвращает исходный data URL
   assert.equal(
@@ -407,6 +424,7 @@ test('T030: imageGenerator использует трёхступенчатый �
 
   const initialState = createInitialGameState();
   const coverPrompt = buildBookCoverPrompt(initialState.questPassport);
+  assert.ok(coverPrompt.includes(STRICT_EINK_STYLE_CLAUSE));
   assert.ok(coverPrompt.includes('1990s'));
   assert.ok(coverPrompt.includes('Larry Elmore'));
   assert.ok(coverPrompt.includes('NO text'));
@@ -541,6 +559,7 @@ test('T030: imageGenerator использует трёхступенчатый �
     } as unknown as Response;
   }) as typeof fetch;
 
+  let fakeNowMs = 1_000_000;
   const tier2Cover = await generateBookCoverIllustration(initialState.questPassport, {
     forceRefresh: true,
     deps: {
@@ -548,11 +567,38 @@ test('T030: imageGenerator использует трёхступенчатый �
         throw new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}');
       },
       fetchFn: mockOkFetch,
+      nowFn: () => fakeNowMs,
     },
   });
   assert.ok(tier2Cover?.startsWith('data:image/jpeg;base64,'));
   assert.ok(fetchedUrls[0]?.includes('width=768&height=1024&model=flux&nologo=true&seed='));
 
+  // Повторный запрос раньше 46 секунд блокируется cooldown-таймером и возвращает null
+  fakeNowMs += 10_000;
+  const cooldownBlocked = await generateParagraphIllustration(
+    {
+      number: 13,
+      content: ['Тихий коридор.'],
+      illustrationPrompt: 'Quiet stone corridor',
+      isMajorEvent: false,
+    },
+    initialState.questPassport,
+    {
+      forceRefresh: true,
+      deps: {
+        invokeGeminiImage: async () => {
+          throw new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}');
+        },
+        fetchFn: mockOkFetch,
+        nowFn: () => fakeNowMs,
+      },
+    },
+  );
+  assert.equal(cooldownBlocked, null);
+  assert.equal(fetchedUrls.length, 1);
+
+  // Спустя >= 46 секунд Pollinations.ai снова разрешается
+  fakeNowMs += 37_000;
   const tier2Engraving = await generateParagraphIllustration(
     {
       number: 14,
@@ -568,13 +614,29 @@ test('T030: imageGenerator использует трёхступенчатый �
           throw new Error('{"error":{"code":403,"status":"PERMISSION_DENIED"}}');
         },
         fetchFn: mockOkFetch,
+        nowFn: () => fakeNowMs,
       },
     },
   );
   assert.ok(tier2Engraving?.startsWith('data:image/jpeg;base64,'));
   assert.ok(fetchedUrls[1]?.includes('width=1024&height=440&model=flux&nologo=true&seed='));
 
+  // Явная кнопка «Нарисовать обложку» без ключа Gemini (allowAnonymousPollinations: true) обращается к Pollinations.ai
+  resetPollinationsCooldown();
+  const anonCover = await generateBookCoverIllustration(initialState.questPassport, {
+    forceRefresh: true,
+    allowAnonymousPollinations: true,
+    storage: emptyStorage,
+    deps: {
+      fetchFn: mockOkFetch,
+      nowFn: () => 5_000_000,
+    },
+  });
+  assert.ok(anonCover?.startsWith('data:image/jpeg;base64,'));
+  assert.equal(fetchedUrls.length, 3);
+
   // Шаг 3: И Gemini (429), и Pollinations (таймаут) недоступны -> возвращается null для офлайн-резерва
+  resetPollinationsCooldown();
   const tier3OfflineFallback = await generateParagraphIllustration(
     {
       number: 27,
@@ -590,6 +652,7 @@ test('T030: imageGenerator использует трёхступенчатый �
           throw new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}');
         },
         pollinationsTimeoutMs: 40,
+        nowFn: () => 6_000_000,
         fetchFn: (async (_input: string | URL | Request, init?: RequestInit) => {
           return await new Promise<Response>((_resolve, reject) => {
             init?.signal?.addEventListener('abort', () => {
@@ -601,6 +664,181 @@ test('T030: imageGenerator использует трёхступенчатый �
     },
   );
   assert.equal(tier3OfflineFallback, null);
+
+  // Детектор белой плашки заглушки Pollinations («Free limit reached» в нижних 18% изображения)
+  const w = 100;
+  const h = 100;
+  const bannerPixels = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const idx = (y * w + x) * 4;
+      if (y < 82) {
+        // Верхние 82% — иллюстрация
+        bannerPixels[idx] = 60;
+        bannerPixels[idx + 1] = 60;
+        bannerPixels[idx + 2] = 60;
+        bannerPixels[idx + 3] = 255;
+      } else {
+        // Нижние 18% — чистый белый прямоугольник с мелким тёмным текстом по центру
+        const isCenteredText = y >= 88 && y <= 93 && x >= 35 && x <= 65 && x % 2 === 0;
+        const val = isCenteredText ? 20 : 255;
+        bannerPixels[idx] = val;
+        bannerPixels[idx + 1] = val;
+        bannerPixels[idx + 2] = val;
+        bannerPixels[idx + 3] = 255;
+      }
+    }
+  }
+  assert.equal(isPollinationsPlaceholderRgba(bannerPixels, w, h), true);
+
+  // Обычная тёмная/детальная гравюра по всему кадру не считается заглушкой
+  const engravingPixels = new Uint8ClampedArray(w * h * 4).fill(40);
+  for (let i = 3; i < engravingPixels.length; i += 4) engravingPixels[i] = 255;
+  assert.equal(isPollinationsPlaceholderRgba(engravingPixels, w, h), false);
+
+  // Полностью белый лист без текста по центру тоже не считается заглушкой
+  const pureWhitePixels = new Uint8ClampedArray(w * h * 4).fill(255);
+  assert.equal(isPollinationsPlaceholderRgba(pureWhitePixels, w, h), false);
+
+  // Детектор цветной заглушки Pollinations (> 15% пикселей с max(R,G,B) - min(R,G,B) > 45)
+  assert.equal(POLLINATIONS_COLOR_SATURATION_THRESHOLD, 45);
+  assert.equal(POLLINATIONS_MAX_COLORFUL_PIXEL_RATIO, 0.15);
+  const colorfulPixels = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < colorfulPixels.length; i += 4) {
+    // Яркий бирюзово-розовый фон (> 45 разницы каналов по 100% кадра)
+    colorfulPixels[i] = 240;
+    colorfulPixels[i + 1] = 40;
+    colorfulPixels[i + 2] = 190;
+    colorfulPixels[i + 3] = 255;
+  }
+  assert.equal(isPollinationsColorfulPlaceholderRgba(colorfulPixels, w, h), true);
+  assert.equal(isPollinationsPlaceholderRgba(colorfulPixels, w, h), true);
+
+  // До 10% цветных пикселей не отбрасываются как заглушка
+  const mostlyMonochromePixels = new Uint8ClampedArray(w * h * 4);
+  for (let p = 0; p < w * h; p += 1) {
+    const idx = p * 4;
+    if (p < w * h * 0.1) {
+      mostlyMonochromePixels[idx] = 200;
+      mostlyMonochromePixels[idx + 1] = 50;
+      mostlyMonochromePixels[idx + 2] = 50;
+    } else {
+      mostlyMonochromePixels[idx] = 30;
+      mostlyMonochromePixels[idx + 1] = 30;
+      mostlyMonochromePixels[idx + 2] = 30;
+    }
+    mostlyMonochromePixels[idx + 3] = 255;
+  }
+  assert.equal(isPollinationsColorfulPlaceholderRgba(mostlyMonochromePixels, w, h), false);
+
+  // Прокси URL и каскад всех ошибок Gemini (PROXY_GENERATION_DISABLED, 400, сеть, только текст) -> Pollinations
+  const proxySampleUrl = buildPollinationsProxyUrl({
+    prompt: coverPrompt,
+    width: 768,
+    height: 1024,
+    seed: 777,
+  });
+  assert.ok(proxySampleUrl.startsWith(`${POLLINATIONS_PROXY_PATH}?`));
+  assert.ok(proxySampleUrl.includes('width=768&height=1024&model=flux&nologo=true&seed=777'));
+
+  const allFallbackErrors = [
+    new Error('PROXY_GENERATION_DISABLED'),
+    new Error('{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Bad image arg"}}'),
+    new TypeError('Failed to fetch'),
+  ];
+  for (const err of allFallbackErrors) {
+    assert.equal(isGeminiImageFallbackError(err), true);
+    resetPollinationsCooldown();
+    let fallbackFetchHits = 0;
+    const detailedRes = await generateBookCoverIllustrationDetailed(initialState.questPassport, {
+      forceRefresh: true,
+      deps: {
+        invokeGeminiImage: async () => {
+          throw err;
+        },
+        fetchFn: (async () => {
+          fallbackFetchHits += 1;
+          return {
+            ok: true,
+            headers: new Headers({ 'content-type': 'image/jpeg' }),
+            arrayBuffer: async () => fakeJpegBytes.buffer,
+          } as unknown as Response;
+        }) as typeof fetch,
+        nowFn: () => 8_000_000,
+      },
+    });
+    assert.equal(fallbackFetchHits, 1);
+    assert.equal(detailedRes.source, 'pollinations');
+    assert.ok(detailedRes.url?.startsWith('data:image/jpeg;base64,'));
+  }
+
+  // Текстовый ответ Gemini без inlineData также переходит на Pollinations
+  resetPollinationsCooldown();
+  const textOnlyFallback = await generateBookCoverIllustrationDetailed(initialState.questPassport, {
+    forceRefresh: true,
+    deps: {
+      invokeGeminiImage: async () => ({
+        candidates: [{ content: { parts: [{ text: 'Cannot generate image' }] } }],
+      }),
+      fetchFn: mockOkFetch,
+      nowFn: () => 9_000_000,
+    },
+  });
+  assert.equal(textOnlyFallback.source, 'pollinations');
+  assert.ok(textOnlyFallback.url?.startsWith('data:image/jpeg;base64,'));
+
+  // allowPollinationsWithoutKey: true + точные подсказки userNotice для паузы 46 сек. и перегрузки сервиса
+  resetPollinationsCooldown();
+  let noticeClock = 10_000_000;
+  const overloadedRes = await generateBookCoverIllustrationDetailed(initialState.questPassport, {
+    forceRefresh: true,
+    allowPollinationsWithoutKey: true,
+    storage: emptyStorage,
+    deps: {
+      fetchFn: (async () => ({ ok: false, status: 503 }) as Response) as typeof fetch,
+      nowFn: () => noticeClock,
+    },
+  });
+  assert.equal(overloadedRes.url, null);
+  assert.equal(overloadedRes.failureReason, 'pollinations_overloaded');
+  assert.ok(overloadedRes.userNotice?.includes('перегружен'));
+
+  noticeClock += 10_000;
+  const cooldownNoticeRes = await generateBookCoverIllustrationDetailed(initialState.questPassport, {
+    forceRefresh: true,
+    allowPollinationsWithoutKey: true,
+    storage: emptyStorage,
+    deps: {
+      fetchFn: mockOkFetch,
+      nowFn: () => noticeClock,
+    },
+  });
+  assert.equal(cooldownNoticeRes.url, null);
+  assert.equal(cooldownNoticeRes.failureReason, 'pollinations_cooldown');
+  assert.equal(cooldownNoticeRes.cooldownRemainingSeconds, 36);
+  assert.ok(cooldownNoticeRes.userNotice?.includes('36 сек.'));
+});
+
+test('Серверный прокси /api/pollinations-image валидирует prompt и возвращает 400/404 без падений', async () => {
+  const app = createAppServer();
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('listening', resolve);
+      server.once('error', reject);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const missingPromptRes = await fetch(`${baseUrl}/api/pollinations-image`);
+    assert.equal(missingPromptRes.status, 400);
+
+    const unknownRouteRes = await fetch(`${baseUrl}/api/does-not-exist`);
+    assert.equal(unknownRouteRes.status, 404);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 test('T052 & T055: normalizeGeneratedParagraph блокирует преждевременную победу (isVictory: true) до 55 параграфов и пропускает её на 55+ параграфе', () => {

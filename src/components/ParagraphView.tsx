@@ -191,15 +191,15 @@ export function ParagraphView({
           </div>
         </header>
 
-        {/* Панорамная чёрно-белая гравюра (Carta 1300: grayscale contrast-[1.35] brightness-[1.04]) */}
+        {/* Панорамная чёрно-белая гравюра (Carta 1300: grayscale contrast-[1.45] brightness-[1.15]) */}
         {paragraph.illustrationUrl ? (
-          <figure className="w-full m-0" data-testid="paragraph-illustration-slot">
+          <figure className="w-full m-0 bg-[#FFFFFF]" data-testid="paragraph-illustration-slot">
             <img
               src={paragraph.illustrationUrl}
               alt={`Рис. к § ${paragraph.number}`}
               decoding="async"
               data-testid="paragraph-illustration-image"
-              className="w-full h-32 object-cover object-center block grayscale contrast-[1.35] brightness-[1.04] border-y-2 border-[#000000]"
+              className="w-full h-32 object-cover object-center block grayscale contrast-[1.45] brightness-[1.15] border-y-2 border-[#000000] bg-[#FFFFFF]"
             />
             <figcaption className="mt-1 text-center text-xs italic text-[#404040]">
               Рис. к § {paragraph.number}
@@ -254,7 +254,7 @@ export function ParagraphView({
         {showInitialGrowthBanner && effects && (
           <div
             data-testid="initial-stat-growth-banner"
-            className="bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] px-3 py-2 flex flex-col gap-1 text-xs font-mono"
+            className="bg-[#F2F2F2] text-[#000000] border-4 border-double border-[#000000] px-3 py-2 flex flex-col gap-1 text-xs font-mono"
           >
             <span className="font-[var(--font-display)] uppercase tracking-wider font-bold">
               ✦ Возвышение героя:
@@ -371,9 +371,9 @@ export function ParagraphView({
               onClick={onStartCombat}
               disabled={isLoadingNextParagraph}
               data-testid="paragraph-start-combat-button"
-              className="w-full h-[54px] px-4 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-wider disabled:bg-[#D9D9D9] disabled:text-[#404040] disabled:border-[#404040] cursor-pointer text-center"
+              className="w-full h-[54px] px-4 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-wider disabled:bg-[#F2F2F2] disabled:text-[#404040] disabled:border-2 disabled:border-[#D9D9D9] cursor-pointer text-center"
             >
-              [Бой] Обнажить меч и начать схватку
+              ► [Бой] Обнажить меч и начать схватку
             </button>
           </div>
         )}
@@ -400,11 +400,11 @@ export function ParagraphView({
               onClick={onConfirmPendingStatCheck}
               disabled={isLoadingNextParagraph}
               data-testid="confirm-stat-check-button"
-              className="w-full h-[54px] px-4 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-wider disabled:bg-[#D9D9D9] disabled:text-[#404040] disabled:border-[#404040] cursor-pointer text-center"
+              className="w-full h-[54px] px-4 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-wider disabled:bg-[#F2F2F2] disabled:text-[#404040] disabled:border-2 disabled:border-[#D9D9D9] cursor-pointer text-center"
             >
               {pendingStatCheck.checkResult.success
-                ? `Успех! Перейти к § ${pendingStatCheck.destinationParagraph}`
-                : `Провал! Перейти к § ${pendingStatCheck.destinationParagraph}`}
+                ? `► Успех! Перейти к § ${pendingStatCheck.destinationParagraph}`
+                : `► Провал! Перейти к § ${pendingStatCheck.destinationParagraph}`}
             </button>
           </div>
         )}
@@ -424,9 +424,9 @@ export function ParagraphView({
                 type="button"
                 onClick={onRetryGeneration}
                 disabled={isLoadingNextParagraph}
-                className="w-full min-h-12 px-4 py-2 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider disabled:bg-[#D9D9D9] disabled:text-[#404040] disabled:border-[#404040] cursor-pointer"
+                className="w-full min-h-12 px-4 py-2 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider disabled:bg-[#F2F2F2] disabled:text-[#404040] disabled:border-2 disabled:border-[#D9D9D9] cursor-pointer"
               >
-                Перепечатать страницу
+                ► Перепечатать страницу
               </button>
               {requiresKeyReselection && onRequestKeySelection && (
                 <button
@@ -456,9 +456,9 @@ export function ParagraphView({
               <button
                 type="button"
                 onClick={onRestartBook}
-                className="w-full h-[54px] px-4 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-widest cursor-pointer"
+                className="w-full h-[54px] px-4 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-widest cursor-pointer"
               >
-                Вернуться к титульному листу
+                ► Вернуться к титульному листу
               </button>
             )}
           </div>
@@ -484,9 +484,9 @@ export function ParagraphView({
                 <button
                   type="button"
                   onClick={onRestartBook}
-                  className="w-full h-[54px] px-4 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-widest cursor-pointer"
+                  className="w-full h-[54px] px-4 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-widest cursor-pointer"
                 >
-                  Начать заново
+                  ► Начать заново
                 </button>
               )}
             </div>
@@ -533,37 +533,25 @@ export function ParagraphView({
                       onClick={() => onSelectChoice(choice)}
                       data-testid={`paragraph-choice-${choice.id}`}
                       data-eink-choice-available={isAllowed ? 'true' : 'false'}
-                      className={`w-full min-h-[54px] text-left px-3.5 py-2.5 border-2 flex flex-col justify-between gap-1.5 whitespace-normal ${
+                      className={`w-full min-h-[54px] text-left px-3.5 py-2.5 flex flex-col justify-between gap-1.5 whitespace-normal ${
                         !isAllowed
-                          ? 'bg-[#F2F2F2] border-[#D9D9D9] text-[#404040] cursor-not-allowed'
+                          ? 'bg-[#F2F2F2] border-2 border-[#D9D9D9] text-[#404040] cursor-not-allowed'
                           : isCombatChoice
-                            ? 'bg-[#000000] border-[#000000] text-[#FFFFFF] cursor-pointer'
-                            : 'bg-[#FFFFFF] border-[#000000] text-[#000000] active:bg-[#000000] active:text-[#FFFFFF] cursor-pointer'
+                            ? 'bg-[#EAEAEA] border-4 border-double border-[#000000] text-[#000000] cursor-pointer'
+                            : 'bg-[#FFFFFF] border-2 border-[#000000] text-[#000000] active:bg-[#EAEAEA] cursor-pointer'
                       }`}
                     >
                       <div className="text-[16px] leading-snug break-words whitespace-normal">
                         <span className={!isAllowed ? 'line-through' : 'font-semibold'}>
-                          {choice.text}
+                          {isCombatChoice ? `► ${choice.text}` : choice.text}
                         </span>
                       </div>
 
-                      <div
-                        className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-1.5 border-t ${
-                          isCombatChoice ? 'border-[#D9D9D9]' : 'border-[#D9D9D9]'
-                        }`}
-                      >
-                        <span
-                          className={`font-mono text-xs font-bold whitespace-normal break-words leading-snug ${
-                            isCombatChoice ? 'text-[#FFFFFF]' : 'text-[#404040]'
-                          }`}
-                        >
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-1.5 border-t border-[#D9D9D9]">
+                        <span className="font-mono text-xs font-bold whitespace-normal break-words leading-snug text-[#404040]">
                           {badgeText || 'Выбор'}
                         </span>
-                        <span
-                          className={`font-[var(--font-display)] text-xs font-bold uppercase tracking-wider whitespace-nowrap shrink-0 ${
-                            isCombatChoice ? 'text-[#FFFFFF]' : 'text-[#000000]'
-                          }`}
-                        >
+                        <span className="font-[var(--font-display)] text-xs font-bold uppercase tracking-wider whitespace-nowrap shrink-0 text-[#000000]">
                           {choice.type === 'luck_check' || choice.type === 'skill_check'
                             ? `Бросить кости → § ${choice.targetParagraph}`
                             : `перейдите к § ${choice.targetParagraph} →`}

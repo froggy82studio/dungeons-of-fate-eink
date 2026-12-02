@@ -105,18 +105,17 @@
   border-bottom: 2px solid #000000;
 }
 
-/* Инверсия варианта выбора при фокусировке правой физической кнопкой в конце параграфа */
+/* Лёгкое типографское выделение варианта выбора при фокусировке правой физической кнопкой в конце параграфа */
 button[data-eink-hardware-focused="true"] {
-  background-color: #000000 !important;
-  color: #FFFFFF !important;
-  border-color: #000000 !important;
+  background-color: #EAEAEA !important;
+  color: #000000 !important;
+  border: 4px double #000000 !important;
   outline: 2px solid #000000;
   outline-offset: 2px;
 }
 
 button[data-eink-hardware-focused="true"] * {
-  color: #FFFFFF !important;
-  border-color: #FFFFFF !important;
+  color: #000000 !important;
 }
 
 /* Скрытие полосы прокрутки для карусели карточек книг */

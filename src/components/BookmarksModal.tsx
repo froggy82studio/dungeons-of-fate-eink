@@ -166,7 +166,7 @@ export function BookmarksModal({
             onClick={onClose}
             data-testid="close-bookmarks-modal"
             aria-label="Закрыть окно закладок"
-            className="min-h-11 min-w-11 px-3 py-1 border-2 border-[#000000] bg-[#000000] text-[#FFFFFF] font-mono text-sm font-bold cursor-pointer shrink-0 flex items-center justify-center"
+            className="min-h-11 min-w-11 px-3 py-1 border-2 border-[#000000] bg-[#EAEAEA] text-[#000000] font-mono text-sm font-bold cursor-pointer shrink-0 flex items-center justify-center"
           >
             [×]
           </button>
@@ -252,9 +252,9 @@ export function BookmarksModal({
                             onLoadSlot(slotIndex);
                             onClose();
                           }}
-                          className="flex-1 min-h-11 px-2 py-1.5 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer text-center whitespace-nowrap"
+                          className="flex-1 min-h-11 px-2 py-1.5 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer text-center whitespace-nowrap"
                         >
-                          Открыть
+                          ► Открыть
                         </button>
 
                         {canSaveCurrentGame && (
@@ -309,7 +309,7 @@ export function BookmarksModal({
                           <button
                             type="button"
                             onClick={() => handleSaveToSlot(slotIndex)}
-                            className="min-h-11 px-3 py-1.5 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer whitespace-nowrap shrink-0"
+                            className="min-h-11 px-3 py-1.5 bg-[#EAEAEA] text-[#000000] border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer whitespace-nowrap shrink-0"
                           >
                             Вложить (§ {currentParagraphNum})
                           </button>
@@ -339,7 +339,7 @@ export function BookmarksModal({
                 </button>
               )}
 
-              <label className="min-h-11 px-3 py-1.5 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer inline-flex items-center justify-center whitespace-nowrap text-center">
+              <label className="min-h-11 px-3 py-1.5 bg-[#EAEAEA] text-[#000000] border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer inline-flex items-center justify-center whitespace-nowrap text-center">
                 <span>Загрузить (.json)</span>
                 <input
                   ref={fileInputRef}

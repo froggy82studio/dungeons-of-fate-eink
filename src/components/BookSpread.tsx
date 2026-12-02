@@ -7,6 +7,7 @@
  */
 
 import { Clover, Coins, Heart, Sword } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 import type { GameState, ParagraphChoice } from '../types/game';
 import {
   EINK_HARDWARE_HINT_TEXT,
@@ -94,9 +95,29 @@ export function BookSpread({
     hero.stamina.current <= 0 ||
     currentParagraph?.isEnding === 'defeat';
   const isLowStamina = hero.stamina.current <= 6;
+  const bookContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+    if (typeof document !== 'undefined') {
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+      document
+        .querySelectorAll<HTMLElement>('[data-eink-hardware-focused="true"]')
+        .forEach((el) => el.removeAttribute('data-eink-hardware-focused'));
+    }
+    if (bookContainerRef.current) {
+      bookContainerRef.current.scrollTop = 0;
+    }
+  }, [currentParagraph?.number, history.length, phase, Boolean(combat), combat?.status]);
 
   return (
-    <div className="min-h-[100dvh] w-full bg-[#FFFFFF] text-[#000000] flex flex-col">
+    <div
+      ref={bookContainerRef}
+      className="min-h-[100dvh] w-full bg-[#FFFFFF] text-[#000000] flex flex-col"
+    >
       {/* Единый портретный контейнер под 6" ONYX BOOX Darwin X (536px) */}
       <div className="w-full max-w-[536px] mx-auto min-h-[100dvh] bg-[#FFFFFF] flex flex-col justify-between">
         {/* Компактная липкая верхняя панель статов и управления */}
@@ -193,7 +214,7 @@ export function BookSpread({
                 data-testid="mobile-stats-bar-trigger"
                 className={`min-h-9 px-2.5 py-1 border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer whitespace-nowrap ${
                   isAdventurerSheetOpen
-                    ? 'bg-[#000000] text-[#FFFFFF]'
+                    ? 'bg-[#EAEAEA] text-[#000000] underline decoration-2'
                     : 'bg-[#FFFFFF] text-[#000000]'
                 }`}
               >
@@ -219,7 +240,7 @@ export function BookSpread({
               className={`min-h-8 px-2 py-1 border border-[#000000] cursor-pointer whitespace-nowrap text-center truncate ${
                 hasApiKey && !requiresKeyReselection
                   ? 'bg-[#FFFFFF] text-[#000000]'
-                  : 'bg-[#000000] text-[#FFFFFF]'
+                  : 'bg-[#EAEAEA] text-[#000000]'
               }`}
             >
               {hasApiKey && !requiresKeyReselection ? 'Печать: ВКЛ' : 'Подключить ключ'}
@@ -253,7 +274,7 @@ export function BookSpread({
                   onClick={onCloseAdventurerSheet}
                   data-testid="close-mobile-adventurer-sheet"
                   aria-label="Закрыть Лист приключенца"
-                  className="min-h-11 min-w-11 px-3 py-1 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-mono text-sm font-bold cursor-pointer shrink-0 flex items-center justify-center"
+                  className="min-h-11 min-w-11 px-3 py-1 bg-[#EAEAEA] text-[#000000] border-2 border-[#000000] font-mono text-sm font-bold cursor-pointer shrink-0 flex items-center justify-center"
                 >
                   [×]
                 </button>
@@ -319,9 +340,9 @@ export function BookSpread({
                     <button
                       type="button"
                       onClick={onRetryGeneration}
-                      className="w-full min-h-11 px-3 py-2 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer"
+                      className="w-full min-h-11 px-3 py-2 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer"
                     >
-                      Перепечатать страницу
+                      ► Перепечатать страницу
                     </button>
                     <button
                       type="button"
@@ -373,9 +394,9 @@ export function BookSpread({
                 <button
                   type="button"
                   onClick={onReturnToTitle}
-                  className="w-full h-[54px] px-4 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-widest cursor-pointer"
+                  className="w-full h-[54px] px-4 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-widest cursor-pointer"
                 >
-                  Начать новое приключение
+                  ► Начать новое приключение
                 </button>
               </div>
             </div>

@@ -219,9 +219,9 @@ export function CombatSheet({
             type="button"
             onClick={onResolveRound}
             data-testid="combat-resolve-round-button"
-            className="w-full h-[54px] px-4 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-widest cursor-pointer whitespace-nowrap"
+            className="w-full h-[54px] px-4 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-widest cursor-pointer whitespace-nowrap"
           >
-            {round === 0 ? 'Провести первый раунд боя' : 'Провести раунд боя'}
+            {round === 0 ? '► Провести первый раунд боя' : '► Провести раунд боя'}
           </button>
 
           {canTestLuckThisRound && hero.luck.current > 0 && lastRound && (
@@ -254,11 +254,11 @@ export function CombatSheet({
               onClick={() => onProceedAfterVictory(victoryTargetParagraph)}
               disabled={isLoadingNextParagraph}
               data-testid="combat-proceed-victory-button"
-              className="w-full h-[54px] px-4 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-widest disabled:bg-[#D9D9D9] disabled:text-[#404040] disabled:border-[#404040] cursor-pointer whitespace-nowrap"
+              className="w-full h-[54px] px-4 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-widest disabled:bg-[#F2F2F2] disabled:text-[#404040] disabled:border-[#D9D9D9] cursor-pointer whitespace-nowrap"
             >
               {isLoadingNextParagraph
                 ? `Печатается § ${victoryTargetParagraph}...`
-                : `Продолжить путь → § ${victoryTargetParagraph}`}
+                : `► Продолжить путь → § ${victoryTargetParagraph}`}
             </button>
           </div>
         </div>
@@ -287,9 +287,9 @@ export function CombatSheet({
               <button
                 type="button"
                 onClick={onRestartAfterDefeat}
-                className="w-full h-[54px] px-4 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-widest cursor-pointer"
+                className="w-full h-[54px] px-4 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-sm font-bold uppercase tracking-widest cursor-pointer"
               >
-                Начать книгу заново
+                ► Начать книгу заново
               </button>
             </div>
           </div>

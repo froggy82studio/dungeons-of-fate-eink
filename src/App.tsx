@@ -129,6 +129,30 @@ export default function App() {
     latestGameStateRef.current = gameState;
   }, [gameState]);
 
+  const scrollToTopInstant = () => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+    if (typeof document !== 'undefined') {
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+      document
+        .querySelectorAll<HTMLElement>('[data-eink-scroll-container="true"]')
+        .forEach((el) => {
+          el.scrollTop = 0;
+        });
+    }
+  };
+
+  useEffect(() => {
+    scrollToTopInstant();
+  }, [
+    gameState.phase,
+    gameState.currentParagraph?.number,
+    gameState.history.length,
+    Boolean(gameState.combat),
+  ]);
+
   const modalStateRef = useRef({
     isBookmarksOpen,
     isAdventurerSheetOpen,

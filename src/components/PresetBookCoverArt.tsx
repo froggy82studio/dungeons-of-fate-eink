@@ -86,6 +86,20 @@ export function resolveBookInHandsImagePath(questId: string): string {
   return PRESET_COVER_MAP[normalizedId]?.handsImagePath ?? CUSTOM_BOOK_HANDS_IMAGE_PATH;
 }
 
+/**
+ * Возвращает путь к контрастной обложке-гравюре книги для показа на чистом белом листе `#FFFFFF`.
+ */
+export function resolveBookCoverImagePath(
+  questId: string,
+  coverImageUrl?: string,
+): string {
+  if (coverImageUrl && coverImageUrl.trim().length > 0) {
+    return coverImageUrl;
+  }
+  const normalizedId = questId.trim().toLowerCase();
+  return PRESET_COVER_MAP[normalizedId]?.imagePath ?? CUSTOM_DEFAULT_COVER_IMAGE_PATH;
+}
+
 export function PresetBookCoverArt({
   questId,
   title,
@@ -96,8 +110,7 @@ export function PresetBookCoverArt({
   const normalizedId = questId.trim().toLowerCase();
   const presetDescriptor = PRESET_COVER_MAP[normalizedId];
 
-  const resolvedImageUrl =
-    coverImageUrl || presetDescriptor?.imagePath || CUSTOM_DEFAULT_COVER_IMAGE_PATH;
+  const resolvedImageUrl = resolveBookCoverImagePath(questId, coverImageUrl);
   const [imageLoadFailed, setImageLoadFailed] = useState<boolean>(false);
 
   useEffect(() => {
@@ -120,7 +133,7 @@ export function PresetBookCoverArt({
           referrerPolicy="no-referrer"
           onError={() => setImageLoadFailed(true)}
           data-testid="book-cover-image"
-          className="w-full h-full object-cover object-center block grayscale contrast-[1.35] brightness-[1.04]"
+          className="w-full h-full object-cover object-center block grayscale contrast-[1.45] brightness-[1.15]"
         />
       ) : (
         /* Резервный стилизованный штриховой гравюрный фон E-Ink (#FFFFFF / #000000) */

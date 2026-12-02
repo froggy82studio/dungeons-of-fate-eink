@@ -170,9 +170,9 @@ export function AdventurerSheet({
             onClick={onConsumeProvision}
             disabled={!canEatProvision}
             data-testid="consume-provision-button"
-            className="w-full min-h-12 px-3 py-2 border-2 border-[#000000] bg-[#000000] text-[#FFFFFF] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider disabled:bg-[#D9D9D9] disabled:text-[#404040] disabled:border-[#404040] disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+            className="w-full min-h-12 px-3 py-2 border-4 border-double border-[#000000] bg-[#EAEAEA] text-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider disabled:bg-[#F2F2F2] disabled:text-[#404040] disabled:border-2 disabled:border-[#D9D9D9] disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
           >
-            Съесть провизию (+{PROVISION_HEAL_AMOUNT} Выносливости)
+            ► Съесть провизию (+{PROVISION_HEAL_AMOUNT} Выносливости)
           </button>
           <p className="text-xs text-[#404040] text-center leading-tight">
             {provisionHint}

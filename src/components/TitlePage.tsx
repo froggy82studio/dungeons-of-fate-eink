@@ -2,10 +2,10 @@
  * Компактный одноколоночный портретный Титульный лист для ONYX BOOX Darwin X
  * (6" E Ink Carta 1300, 1072×1448 / CSS ~536×724, SNOW Field, Задачи T082, T083).
  * - Компактная шапка подключения ключа (без кнопки звука).
- * - Выбор книги с высококонтрастными ч/б обложками (`grayscale contrast-[1.35] brightness-[1.04]`)
- *   и строгой инверсией выбранной книги (`bg-black text-white`).
+ * - Выбор книги с высококонтрастными ч/б обложками (`grayscale contrast-[1.45] brightness-[1.15]`)
+ *   и лёгким типографским выделением выбранной книги (`bg-[#EAEAEA]` + двойная рамка + маркер `►`).
  * - Мгновенный бросок характеристик (0ms).
- * - Закреплённая снизу кнопка «Открыть первую страницу → § 1» высотой ровно 54px.
+ * - Закреплённая снизу лёгкая двойная кнопка «► Открыть первую страницу → § 1» высотой 54px.
  */
 
 import { Clover, Flame, Heart, Sword } from 'lucide-react';
@@ -22,11 +22,10 @@ import {
   clearStoredCustomApiKey,
   getStoredCustomApiKey,
   requestPlatformApiKeySelection,
-  SELECT_KEY_PROMPT_MESSAGE,
   setStoredCustomApiKey,
   subscribeToApiKeyRejection,
 } from '../services/apiKeyManager';
-import { generateBookCoverIllustration } from '../services/imageGenerator';
+import { generateBookCoverIllustrationDetailed } from '../services/imageGenerator';
 import { EINK_HARDWARE_HINT_TEXT } from '../utils/einkHardwareKeys';
 import {
   CUSTOM_DEFAULT_COVER_IMAGE_PATH,
@@ -271,29 +270,21 @@ export function TitlePage({
   const handleGenerateCustomCover = async (forceRefresh: boolean = false) => {
     if (isGeneratingCover) return;
     setCoverBillingNotice(null);
-    const readyKey = await checkHasSelectedApiKey();
-    if (!readyKey) {
-      setHasApiKey(false);
-      setLocalKeyPrompt(SELECT_KEY_PROMPT_MESSAGE);
-      setCoverBillingNotice(
-        'Использована классическая обложка серии; уникальная отрисовка требует ключ с биллингом',
-      );
-      await handleConnectGeminiKey();
-      return;
-    }
 
     const targetCustomQuest = customQuestPassport;
     const coverMapKey = `${targetCustomQuest.id}::${targetCustomQuest.premise}`;
 
     setIsGeneratingCover(true);
     try {
-      const generatedUrl = await generateBookCoverIllustration(targetCustomQuest, {
+      const result = await generateBookCoverIllustrationDetailed(targetCustomQuest, {
         forceRefresh,
+        allowPollinationsWithoutKey: true,
       });
-      if (generatedUrl) {
+      if (result.url) {
+        const generatedCoverUrl = result.url;
         setCoverUrlsByKey((prev) => ({
           ...prev,
-          [coverMapKey]: generatedUrl,
+          [coverMapKey]: generatedCoverUrl,
         }));
         if (
           savedBooks.some(
@@ -305,13 +296,14 @@ export function TitlePage({
           const updatedBooks = saveCustomBookToShelf({
             title: targetCustomQuest.title,
             theme: targetCustomQuest.premise,
-            coverImageUrl: generatedUrl,
+            coverImageUrl: generatedCoverUrl,
           });
           setSavedBooks(updatedBooks);
         }
       } else {
         setCoverBillingNotice(
-          'Использована классическая обложка серии; уникальная отрисовка требует ключ с биллингом',
+          result.userNotice ??
+            'Сервис Pollinations сейчас перегружен — подставлена классическая гравюра серии.',
         );
       }
     } finally {
@@ -470,7 +462,7 @@ export function TitlePage({
                   type="button"
                   onClick={handleConnectGeminiKey}
                   data-testid="connect-google-header-button"
-                  className="px-2.5 py-1 bg-[#000000] text-[#FFFFFF] border border-[#000000] font-[var(--font-display)] text-[11px] font-bold uppercase tracking-wider cursor-pointer whitespace-nowrap"
+                  className="px-2.5 py-1 bg-[#EAEAEA] text-[#000000] border-2 border-[#000000] font-[var(--font-display)] text-[11px] font-bold uppercase tracking-wider cursor-pointer whitespace-nowrap"
                 >
                   ПОДКЛЮЧИТЬ GOOGLE
                 </button>
@@ -507,7 +499,7 @@ export function TitlePage({
                 <button
                   type="button"
                   onClick={handleSaveManualKey}
-                  className="flex-1 min-h-10 px-3 py-1 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer"
+                  className="flex-1 min-h-10 px-3 py-1 bg-[#EAEAEA] text-[#000000] border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer"
                 >
                   Сохранить ключ
                 </button>
@@ -584,9 +576,9 @@ export function TitlePage({
             <button
               type="button"
               onClick={onContinueSavedGame}
-              className="w-full min-h-11 px-3 py-2 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer text-center"
+              className="w-full min-h-11 px-3 py-2 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer text-center"
             >
-              Продолжить сохранённую партию → § {savedGame.currentParagraph.number}
+              ► Продолжить сохранённую партию → § {savedGame.currentParagraph.number}
             </button>
           </section>
         )}
@@ -609,7 +601,7 @@ export function TitlePage({
                 type="button"
                 onClick={handlePickRandomPremise}
                 data-testid="random-premise-button"
-                className="min-h-9 px-2.5 py-1 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-[11px] font-bold uppercase tracking-wider cursor-pointer whitespace-nowrap"
+                className="min-h-9 px-2.5 py-1 bg-[#EAEAEA] text-[#000000] border-2 border-[#000000] font-[var(--font-display)] text-[11px] font-bold uppercase tracking-wider cursor-pointer whitespace-nowrap"
               >
                 ⚄ Случайная
               </button>
@@ -645,11 +637,11 @@ export function TitlePage({
                 }}
                 className={`min-h-9 px-2 py-1 cursor-pointer ${
                   activeShelfTab === 'presets'
-                    ? 'bg-[#000000] text-[#FFFFFF]'
-                    : 'bg-[#FFFFFF] text-[#000000]'
+                    ? 'bg-[#EAEAEA] text-[#000000] underline decoration-2 underline-offset-4'
+                    : 'bg-[#FFFFFF] text-[#404040]'
                 }`}
               >
-                Базовые (3)
+                {activeShelfTab === 'presets' ? '► ' : ''}Базовые (3)
               </button>
               <button
                 type="button"
@@ -668,11 +660,11 @@ export function TitlePage({
                 }}
                 className={`min-h-9 px-2 py-1 border-l-2 border-[#000000] cursor-pointer ${
                   activeShelfTab === 'saved'
-                    ? 'bg-[#000000] text-[#FFFFFF]'
-                    : 'bg-[#FFFFFF] text-[#000000]'
+                    ? 'bg-[#EAEAEA] text-[#000000] underline decoration-2 underline-offset-4'
+                    : 'bg-[#FFFFFF] text-[#404040]'
                 }`}
               >
-                Мои книги ({savedBooks.length})
+                {activeShelfTab === 'saved' ? '► ' : ''}Мои книги ({savedBooks.length})
               </button>
             </div>
           )}
@@ -693,8 +685,8 @@ export function TitlePage({
                       onClick={() => setSelectedPresetId(preset.id)}
                       className={`relative min-w-0 p-1.5 flex flex-col justify-between cursor-pointer ${
                         isSelected
-                          ? 'bg-[#000000] text-[#FFFFFF] border-4 border-double border-[#000000]'
-                          : 'bg-[#F2F2F2] text-[#000000] border-2 border-[#000000]'
+                          ? 'bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000]'
+                          : 'bg-[#FFFFFF] text-[#000000] border-2 border-[#D9D9D9]'
                       }`}
                     >
                       <div className="relative h-[182px] w-full border-2 border-[#000000] overflow-hidden bg-[#FFFFFF]">
@@ -742,12 +734,8 @@ export function TitlePage({
                       </div>
 
                       <div className="mt-1.5 min-h-[2.4rem] flex items-center justify-center text-center px-0.5">
-                        <div
-                          className={`font-[var(--font-display)] text-xs font-bold leading-tight ${
-                            isSelected ? 'text-[#FFFFFF]' : 'text-[#000000]'
-                          }`}
-                        >
-                          {isSelected ? '▶ ' : ''}«{preset.title}»
+                        <div className="font-[var(--font-display)] text-xs font-bold leading-tight text-[#000000]">
+                          {isSelected ? '► ' : ''}«{preset.title}»
                         </div>
                       </div>
                     </div>
@@ -769,9 +757,9 @@ export function TitlePage({
                 <button
                   type="button"
                   onClick={handlePickRandomPremise}
-                  className="min-h-11 px-4 py-2 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer"
+                  className="min-h-11 px-4 py-2 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer"
                 >
-                  ⚄ Сгенерировать случайный сюжет
+                  ► ⚄ Сгенерировать случайный сюжет
                 </button>
               </div>
             ) : (
@@ -783,8 +771,8 @@ export function TitlePage({
                       onClick={() => setSavedShelfPage(0)}
                       className={`px-2 py-1 border border-[#000000] cursor-pointer ${
                         savedShelfPage === 0
-                          ? 'bg-[#000000] text-[#FFFFFF]'
-                          : 'bg-[#FFFFFF] text-[#000000]'
+                          ? 'bg-[#EAEAEA] text-[#000000] border-2 underline'
+                          : 'bg-[#FFFFFF] text-[#404040]'
                       }`}
                     >
                       Полка 1 (1–3)
@@ -794,8 +782,8 @@ export function TitlePage({
                       onClick={() => setSavedShelfPage(1)}
                       className={`px-2 py-1 border border-[#000000] cursor-pointer ${
                         savedShelfPage === 1
-                          ? 'bg-[#000000] text-[#FFFFFF]'
-                          : 'bg-[#FFFFFF] text-[#000000]'
+                          ? 'bg-[#EAEAEA] text-[#000000] border-2 underline'
+                          : 'bg-[#FFFFFF] text-[#404040]'
                       }`}
                     >
                       Полка 2 (4–{savedBooks.length})
@@ -820,8 +808,8 @@ export function TitlePage({
                           onClick={() => setSelectedPresetId(book.id)}
                           className={`relative min-w-0 p-1.5 flex flex-col justify-between cursor-pointer ${
                             isSelected
-                              ? 'bg-[#000000] text-[#FFFFFF] border-4 border-double border-[#000000]'
-                              : 'bg-[#F2F2F2] text-[#000000] border-2 border-[#000000]'
+                              ? 'bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000]'
+                              : 'bg-[#FFFFFF] text-[#000000] border-2 border-[#D9D9D9]'
                           }`}
                         >
                           <div className="relative h-[182px] w-full border-2 border-[#000000] overflow-hidden bg-[#FFFFFF]">
@@ -885,11 +873,9 @@ export function TitlePage({
                             <div
                               title={book.theme}
                               data-testid={`saved-book-title-${book.id}`}
-                              className={`font-[var(--font-display)] text-sm font-bold leading-tight line-clamp-2 ${
-                                isSelected ? 'text-[#FFFFFF]' : 'text-[#000000]'
-                              }`}
+                              className="font-[var(--font-display)] text-sm font-bold leading-tight line-clamp-2 text-[#000000]"
                             >
-                              {isSelected ? '▶ ' : ''}«{book.title}»
+                              {isSelected ? '► ' : ''}«{book.title}»
                             </div>
                           </div>
                         </div>
@@ -971,8 +957,8 @@ export function TitlePage({
                       data-testid="save-book-to-shelf-button"
                       className={`min-h-10 px-2.5 py-1 border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider ${
                         isCurrentCustomBookSaved
-                          ? 'bg-[#D9D9D9] text-[#404040] border-[#404040] cursor-default'
-                          : 'bg-[#000000] text-[#FFFFFF] cursor-pointer'
+                          ? 'bg-[#F2F2F2] text-[#404040] border-[#D9D9D9] cursor-default'
+                          : 'bg-[#EAEAEA] text-[#000000] cursor-pointer'
                       }`}
                     >
                       {isCurrentCustomBookSaved
@@ -1034,7 +1020,7 @@ export function TitlePage({
               onClick={handleRollFateDice}
               disabled={isGeneratingFirstPage}
               data-testid="roll-fate-dice-button"
-              className="min-h-10 px-3 py-1.5 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider disabled:bg-[#D9D9D9] disabled:text-[#404040] disabled:border-[#404040] cursor-pointer whitespace-nowrap"
+              className="min-h-10 px-3 py-1.5 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider disabled:bg-[#F2F2F2] disabled:text-[#404040] disabled:border-[#D9D9D9] cursor-pointer whitespace-nowrap"
             >
               Бросить кости
             </button>
@@ -1126,9 +1112,9 @@ export function TitlePage({
                   type="button"
                   onClick={handleConnectGoogleAndStart}
                   data-testid="connect-google-and-start-button"
-                  className="w-full min-h-11 px-3 py-2 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer"
+                  className="w-full min-h-11 px-3 py-2 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase tracking-wider cursor-pointer"
                 >
-                  Подключить через Google (бесплатно)
+                  ► Подключить через Google (бесплатно)
                 </button>
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -1173,9 +1159,9 @@ export function TitlePage({
                   <button
                     type="button"
                     onClick={onUseOfflineFallbackFirstPage}
-                    className="flex-1 min-h-10 px-3 py-1 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase cursor-pointer"
+                    className="flex-1 min-h-10 px-3 py-1 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-xs font-bold uppercase cursor-pointer"
                   >
-                    Открыть резервный § 1
+                    ► Открыть резервный § 1
                   </button>
                 )}
                 {onRetryFirstPage && (
@@ -1219,11 +1205,11 @@ export function TitlePage({
             onClick={handleStartBook}
             disabled={isGeneratingFirstPage}
             data-testid="start-first-page-button"
-            className="w-full h-[54px] px-4 bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] font-[var(--font-display)] text-base font-bold uppercase tracking-widest disabled:bg-[#D9D9D9] disabled:text-[#404040] disabled:border-[#404040] cursor-pointer whitespace-nowrap"
+            className="w-full h-[54px] px-4 bg-[#EAEAEA] text-[#000000] border-4 border-double border-[#000000] font-[var(--font-display)] text-base font-bold uppercase tracking-widest disabled:bg-[#F2F2F2] disabled:text-[#404040] disabled:border-[#D9D9D9] cursor-pointer whitespace-nowrap"
           >
             {isGeneratingFirstPage
               ? 'Набирается гранка § 1...'
-              : 'Открыть первую страницу → § 1'}
+              : '► Открыть первую страницу → § 1'}
           </button>
           <p
             data-testid="eink-hardware-hint"
