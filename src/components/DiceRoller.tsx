@@ -1,48 +1,44 @@
 /**
- * Компонент «Кубики судьбы» в высококонтрастном чёрно-белом режиме E-Ink (Задачи T013, T027, T079).
- * Отрисовывает графические штриховые/гравюрные кости с точками (пипсами) мгновенно за 1 кадр (0ms)
- * без анимации вращения для защиты от E-Ink ghosting на экране ONYX BOOX Darwin X:
- * - бросаемые кубики (чисто-белая грань #FFFFFF с чёрным контуром #000000),
- * - фиксированные небросаемые кубики модификатора ([6] для +6 или [6, 6] для +12),
- * чтобы сумма всех видимых кубиков всегда в точности равнялась итоговому числу справа.
+ * Компонент «Кубики судьбы» для E-Ink дисплеев (Задачи T177).
+ * Мгновенная отрисовка плоских высококонтрастных ч/б гравюрных костей за 1 кадр (0ms)
+ * без анимации перекатывания, многоточий «…», градиентов и цветных пипсов.
  */
 
-import { decomposeModifierToFixedDice } from '../utils/gameEngine';
+import type { ReactNode } from 'react';
 
-/**
- * Координаты точек (пипсов) на грани шестигранного кубика в сетке 100x100.
- */
-const PIP_POSITIONS: Readonly<Record<number, ReadonlyArray<readonly [number, number]>>> = {
+const PIP_POSITIONS: Readonly<
+  Record<number, ReadonlyArray<readonly [number, number]>>
+> = {
   1: [[50, 50]],
   2: [
-    [28, 28],
-    [72, 72],
+    [30, 30],
+    [70, 70],
   ],
   3: [
-    [26, 26],
+    [28, 28],
     [50, 50],
-    [74, 74],
+    [72, 72],
   ],
   4: [
+    [30, 30],
+    [70, 30],
+    [30, 70],
+    [70, 70],
+  ],
+  5: [
     [28, 28],
     [72, 28],
+    [50, 50],
     [28, 72],
     [72, 72],
   ],
-  5: [
-    [26, 26],
-    [74, 26],
-    [50, 50],
-    [26, 74],
-    [74, 74],
-  ],
   6: [
-    [28, 24],
-    [72, 24],
-    [28, 50],
-    [72, 50],
-    [28, 76],
-    [72, 76],
+    [31, 26],
+    [69, 26],
+    [31, 50],
+    [69, 50],
+    [31, 74],
+    [69, 74],
   ],
 };
 
@@ -85,48 +81,32 @@ export function EngravedDieFace({
         role="img"
         aria-hidden="true"
       >
-        {/* Контрастная гравюрная подложка кости (#000000 / #FFFFFF) */}
-        <rect
-          x="10"
-          y="10"
-          width="84"
-          height="84"
-          rx="8"
-          fill={isFixed ? '#000000' : '#FFFFFF'}
-          stroke="#000000"
-          strokeWidth="3"
-        />
-        {/* Лицевая грань кости */}
         <rect
           x="6"
           y="6"
-          width="84"
-          height="84"
-          rx="8"
-          fill="#FFFFFF"
+          width="88"
+          height="88"
+          rx="12"
+          fill={isFixed ? '#F2F2F2' : '#FFFFFF'}
           stroke="#000000"
-          strokeWidth="4"
+          strokeWidth="3.2"
         />
-        {/* Внутренняя тонкая гравюрная рамка */}
         <rect
           x="13"
           y="13"
-          width="70"
-          height="70"
-          rx="4"
+          width="74"
+          height="74"
+          rx="7"
           fill="none"
-          stroke="#000000"
-          strokeWidth="1.5"
-          strokeDasharray={isFixed ? undefined : '4 2'}
+          stroke="#404040"
+          strokeWidth="1"
         />
-
-        {/* Точки (пипсы) кости — глубокий чёрный #000000 */}
         {pips.map(([cx, cy], pipIdx) => (
           <circle
             key={`${face}-${pipIdx}`}
             cx={cx}
             cy={cy}
-            r={face === 1 ? 11 : 8.5}
+            r={face === 1 ? 10.5 : 7.5}
             fill="#000000"
           />
         ))}
@@ -138,29 +118,39 @@ export function EngravedDieFace({
 export interface DiceRollerProps {
   readonly dice: readonly [number, number] | readonly [number];
   readonly modifier?: number;
+  readonly modifierHint?: string;
   readonly total?: number;
   readonly targetValue?: number;
   readonly comparison?: '≤' | '≥';
   readonly label?: string;
+  readonly subtitle?: string;
+  readonly icon?: ReactNode;
   readonly outcomeText?: string;
   readonly variant?: 'ink' | 'wax' | 'stamp';
   readonly size?: 'sm' | 'md' | 'lg';
+  readonly layout?: 'card' | 'sheet-row';
   readonly isRolling?: boolean;
   readonly rollKey?: string | number;
   readonly onRollClick?: () => void;
   readonly rollButtonText?: string;
+  readonly totalTestId?: string;
 }
 
 export function DiceRoller({
   dice,
   modifier = 0,
+  modifierHint,
   total,
   label,
+  subtitle,
+  icon,
   outcomeText,
-  variant = 'ink',
   size = 'md',
+  layout = 'card',
+  isRolling = false,
   onRollClick,
   rollButtonText = 'Бросить кости',
+  totalTestId = 'dice-total',
 }: DiceRollerProps) {
   const activeFaces: readonly [number, number] | readonly [number] =
     dice.length === 2 ? [dice[0], dice[1]] : [dice[0]];
@@ -169,76 +159,141 @@ export function DiceRoller({
   const computedTotal =
     typeof total === 'number' ? total : diceSum + modifier;
 
-  // Определяем величину постоянного слагаемого и раскладываем её на фиксированные (небросаемые) кубики 1..6
   const effectiveModifier =
     modifier > 0 ? modifier : Math.max(0, computedTotal - diceSum);
-  const fixedFaces = decomposeModifierToFixedDice(effectiveModifier);
-  const totalDiceCount = activeFaces.length + fixedFaces.length;
 
   const dieSizeClass =
-    size === 'sm'
-      ? totalDiceCount >= 4
-        ? 'w-6 h-6 sm:w-7 sm:h-7'
-        : 'w-7 h-7 sm:w-8 sm:h-8'
-      : size === 'lg'
-        ? 'w-12 h-12 sm:w-14 sm:h-14'
-        : 'w-10 h-10 sm:w-11 sm:h-11';
+    layout === 'sheet-row'
+      ? 'w-8 h-8'
+      : size === 'sm'
+        ? 'w-7 h-7'
+        : size === 'lg'
+          ? 'w-12 h-12'
+          : 'w-9 h-9';
+
+  if (layout === 'sheet-row') {
+    return (
+      <div
+        className="px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-dashed border-[#D9D9D9] last:border-b-0 bg-[#FFFFFF]"
+        data-testid="dice-roller"
+      >
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          {icon && (
+            <span
+              className="w-6 h-6 shrink-0 inline-flex items-center justify-center border border-[#000000] bg-[#F2F2F2] text-[#000000]"
+              aria-hidden="true"
+            >
+              {icon}
+            </span>
+          )}
+          <div className="flex flex-col min-w-0">
+            {label && (
+              <span className="font-[var(--font-display)] text-xs tracking-wide uppercase font-bold leading-tight text-[#000000] whitespace-nowrap">
+                {label}
+              </span>
+            )}
+            {subtitle && (
+              <span className="text-[11px] italic text-[#404040] leading-tight truncate">
+                {subtitle}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 px-1.5 py-1 bg-[#F2F2F2] border border-[#000000]">
+            {activeFaces.map((faceValue, idx) => (
+              <EngravedDieFace
+                key={`roll-${idx}`}
+                index={idx}
+                value={faceValue}
+                sizeClass={dieSizeClass}
+                isFixed={false}
+              />
+            ))}
+          </div>
+
+          {effectiveModifier > 0 && (
+            <div className="flex flex-col items-center leading-none px-0.5">
+              <span className="font-mono text-xs font-bold text-[#000000] tabular-nums whitespace-nowrap">
+                +{effectiveModifier}
+              </span>
+              {modifierHint && (
+                <span className="text-[9px] italic text-[#404040] mt-0.5 whitespace-nowrap">
+                  {modifierHint}
+                </span>
+              )}
+            </div>
+          )}
+
+          <span
+            aria-hidden="true"
+            className="font-mono text-xs text-[#404040] select-none"
+          >
+            =
+          </span>
+
+          <div
+            className="min-w-11 h-9 px-2 border-2 border-[#000000] bg-[#FFFFFF] flex items-center justify-center"
+            aria-label={`Итоговое значение: ${computedTotal}`}
+          >
+            <span
+              className="font-mono text-xl font-bold tabular-nums leading-none text-[#000000]"
+              data-testid={totalTestId}
+            >
+              {computedTotal}
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
-      className="bg-[#FFFFFF] border-2 border-[#000000] px-2 py-1.5 flex items-center justify-between gap-1.5"
+      className="bg-[#F2F2F2] border border-[#000000] px-2.5 py-1.5 flex items-center justify-between gap-2"
       data-testid="dice-roller"
     >
-      {/* Бросаемые и постоянные гравюрные кубики + подпись характеристики/действия */}
-      <div className="flex items-center gap-1.5 min-w-0">
-        <div className="flex items-center gap-0.5 shrink-0">
+      <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1 shrink-0">
           {activeFaces.map((faceValue, idx) => (
             <EngravedDieFace
               key={`roll-${idx}`}
               index={idx}
               value={faceValue}
               sizeClass={dieSizeClass}
-              isAnimating={false}
               isFixed={false}
-              accentColor={variant}
             />
           ))}
-          {fixedFaces.map((faceValue, idx) => (
-            <EngravedDieFace
-              key={`fixed-${idx}`}
-              index={activeFaces.length + idx}
-              value={faceValue}
-              sizeClass={dieSizeClass}
-              isAnimating={false}
-              isFixed={true}
-              accentColor={variant}
-            />
-          ))}
+          {effectiveModifier > 0 && (
+            <span className="ml-0.5 px-1.5 py-0.5 border border-[#000000] bg-[#FFFFFF] font-mono text-xs font-bold text-[#000000] tabular-nums whitespace-nowrap">
+              +{effectiveModifier}
+            </span>
+          )}
         </div>
 
         <div className="flex flex-col text-left min-w-0">
           {label && (
-            <span className="font-[var(--font-display)] text-[11px] sm:text-xs tracking-wide uppercase text-[#000000] font-bold leading-tight break-words">
+            <span className="font-[var(--font-display)] text-xs tracking-wide uppercase text-[#000000] font-semibold leading-tight break-words">
               {label}
             </span>
           )}
           {outcomeText && (
-            <span className="text-[11px] font-bold leading-tight mt-0.5 text-[#000000]">
+            <span className="text-[11px] font-medium leading-tight mt-0.5 text-[#000000]">
               {outcomeText}
             </span>
           )}
         </div>
       </div>
 
-      {/* Крупное итоговое число броска в контрастной рамке + опциональная кнопка */}
       <div className="flex items-center gap-2 shrink-0">
         <div
-          className="min-w-11 h-9 px-2.5 border-2 border-[#000000] bg-[#000000] text-[#FFFFFF] flex items-center justify-center"
+          className="min-w-11 h-9 px-2.5 border-2 border-[#000000] bg-[#FFFFFF] flex items-center justify-center"
           aria-label={`Итоговое значение: ${computedTotal}`}
         >
           <span
-            className="font-mono text-lg sm:text-xl font-bold tabular-nums leading-none text-[#FFFFFF]"
-            data-testid="dice-total"
+            className="font-mono text-lg font-bold tabular-nums leading-none text-[#000000]"
+            data-testid={totalTestId}
           >
             {computedTotal}
           </span>
@@ -248,7 +303,8 @@ export function DiceRoller({
           <button
             type="button"
             onClick={onRollClick}
-            className="px-3 py-1.5 min-h-9 font-[var(--font-display)] text-xs uppercase tracking-wider bg-[#000000] text-[#FFFFFF] border-2 border-[#000000] cursor-pointer whitespace-nowrap shrink-0"
+            disabled={isRolling}
+            className="px-3 py-1.5 min-h-9 font-[var(--font-display)] text-xs font-bold uppercase tracking-wider bg-[#FFFFFF] border-2 border-[#000000] text-[#000000] disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
           >
             {rollButtonText}
           </button>

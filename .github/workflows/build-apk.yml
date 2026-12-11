@@ -1,21 +1,25 @@
-name: Build Android APK
+name: Build Android APK (E-Ink Edition)
 
 on:
-  workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches:
+      - main
+      - master
+  workflow_dispatch:
 
 jobs:
-  build-apk:
+  build-android-apk:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
+          cache: 'npm'
 
       - name: Setup Java 21
         uses: actions/setup-java@v4
@@ -23,33 +27,98 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Install dependencies and build web app
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Run tests, typecheck and web build
         run: |
-          npm install --legacy-peer-deps
+          npm test
+          npm run lint
           npm run build
 
-      - name: Add Capacitor and build APK
+      - name: Install Capacitor CLI and Android platform
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
-          cat << 'EOF' > capacitor.config.json
-          {
-            "appId": "ru.froggy82.gamebook.eink",
-            "appName": "DungeonsOfFateEInk",
-            "webDir": "dist"
-          }
-          EOF
-          npx cap add android
-          npx cap sync android
-          npx --yes @capacitor/assets generate --android --iconBackgroundColor '#ffffff' --iconBackgroundColorDark '#ffffff' --splashBackgroundColor '#ffffff' --splashBackgroundColorDark '#ffffff'
-          cat << 'EOF' >> android/app/build.gradle
-          dependencies {
-              implementation(platform("org.jetbrains.kotlin:kotlin-bom:1.8.22"))
-          }
-          EOF
-          cd android && chmod +x gradlew && ./gradlew assembleDebug
+          CAP_CORE_VER=$(node -p "require('./node_modules/@capacitor/core/package.json').version")
+          npm install --no-save --legacy-peer-deps "@capacitor/cli@${CAP_CORE_VER}" "@capacitor/android@${CAP_CORE_VER}"
 
-      - name: Upload APK artifact
+      - name: Generate capacitor.config.json
+        run: |
+          node -e "
+            const fs = require('fs');
+            const config = {
+              appId: 'com.tavernagriffin.dungeonsoffate',
+              appName: 'Подземелья Судьбы',
+              webDir: 'dist',
+              server: {
+                androidScheme: 'https'
+              },
+              plugins: {
+                CapacitorHttp: {
+                  enabled: false
+                }
+              }
+            };
+            fs.writeFileSync('capacitor.config.json', JSON.stringify(config, null, 2) + '\n');
+          "
+
+      - name: Add Android platform
+        run: npx cap add android
+
+      - name: Patch AndroidManifest.xml for E-Ink WebView & soft keyboard
+        run: |
+          node -e "
+            const fs = require('fs');
+            const manifestPath = 'android/app/src/main/AndroidManifest.xml';
+            let xml = fs.readFileSync(manifestPath, 'utf8');
+
+            if (!xml.includes('android.permission.INTERNET')) {
+              xml = xml.replace(
+                '<application',
+                '    <uses-permission android:name=\"android.permission.INTERNET\" />\n\n    <application'
+              );
+            }
+
+            if (!xml.includes('android:usesCleartextTraffic=')) {
+              xml = xml.replace(
+                '<application',
+                '<application\n        android:usesCleartextTraffic=\"true\"'
+              );
+            } else {
+              xml = xml.replace(/android:usesCleartextTraffic=\"[^\"]*\"/, 'android:usesCleartextTraffic=\"true\"');
+            }
+
+            if (!xml.includes('android:windowSoftInputMode=')) {
+              xml = xml.replace(
+                '<activity',
+                '<activity\n            android:windowSoftInputMode=\"adjustResize\"'
+              );
+            } else {
+              xml = xml.replace(/android:windowSoftInputMode=\"[^\"]*\"/, 'android:windowSoftInputMode=\"adjustResize\"');
+            }
+
+            fs.writeFileSync(manifestPath, xml, 'utf8');
+          "
+
+      - name: Sync Capacitor web bundle and plugins
+        run: npx cap sync android
+
+      - name: Generate native monochrome Android icons and splash
+        run: |
+          npx --yes @capacitor/assets generate --android \
+            --iconBackgroundColor '#ffffff' \
+            --iconBackgroundColorDark '#ffffff' \
+            --splashBackgroundColor '#ffffff' \
+            --splashBackgroundColorDark '#ffffff'
+
+      - name: Assemble Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DungeonsOfFate-EInk-APK
+          name: dungeons-of-fate-eink-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

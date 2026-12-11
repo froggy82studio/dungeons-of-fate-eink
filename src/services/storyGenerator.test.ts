@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { KeyValueStorage } from '../types/game';
-import { createInitialGameState, generateRandomQuestTheme } from '../utils/gameEngine';
+import { createInitialGameState } from '../utils/gameEngine';
 import {
   checkHasSelectedApiKey,
   clearStoredCustomApiKey,
@@ -19,49 +19,54 @@ import {
 import {
   buildTurnPrompt,
   buildTurnPromptFromState,
-  executeStoryModelCascade,
+  GAMEBOOK_SYSTEM_PROMPT,
   generateNextParagraph,
-  isStoryModelFallbackError,
+  MAX_HISTORY_CONTEXT_ITEMS,
+  MAX_PARAGRAPH_NUMBER,
   normalizeChoiceType,
+  normalizeEnemyTrait,
   normalizeGeneratedParagraph,
+  resetCachedStoryModelForTests,
   STORY_MODEL_CANDIDATES,
   STORY_MODEL_NAME,
   StoryGeneratorError,
 } from './storyGenerator';
 import {
   buildBookCoverPrompt,
+  buildCompactPollinationsCoverPrompt,
+  buildCompactPollinationsParagraphPrompt,
+  buildEnglishCoverSceneFromPremise,
   buildParagraphIllustrationPrompt,
   buildPollinationsImageUrl,
-  buildPollinationsProxyUrl,
-  calculateEinkTargetDimensions,
+  clampPollinationsPromptPreservingTail,
+  CLASSIC_90S_BOOK_COVER_STYLE_FORMULA,
   clearIllustrationCache,
-  compressImageForEink,
+  detectPollinationsColorPlaceholder,
+  detectPollinationsLimitPlaceholder,
   EINK_COMPRESSION_QUALITY,
   EINK_COVER_MAX_WIDTH_PX,
   EINK_ENGRAVING_MAX_WIDTH_PX,
-  EINK_WHITE_THRESHOLD,
   extractInlineImageFromResponse,
   generateBookCoverIllustration,
-  generateBookCoverIllustrationDetailed,
-  generateParagraphIllustration,
-  IMAGE_MODEL_CANDIDATES,
-  isGeminiImageFallbackError,
-  isPollinationsColorfulPlaceholderRgba,
-  isPollinationsPlaceholderRgba,
-  MAX_ILLUSTRATION_WIDTH_PX,
-  POLLINATIONS_COLOR_SATURATION_THRESHOLD,
-  POLLINATIONS_COOLDOWN_MS,
-  POLLINATIONS_COVER_DIMENSIONS,
-  POLLINATIONS_ENGRAVING_DIMENSIONS,
-  POLLINATIONS_MAX_COLORFUL_PIXEL_RATIO,
+  getIllustrationCacheStats,
+  MAX_ILLUSTRATION_CACHE_ENTRIES,
+  MAX_POLLINATIONS_COVER_PROMPT_LENGTH,
+  MAX_POLLINATIONS_PARAGRAPH_PROMPT_LENGTH,
+  POLLINATIONS_COLOR_PLATE_STYLE_FORMULA,
+  POLLINATIONS_INK_ENGRAVING_STYLE_FORMULA,
   POLLINATIONS_PROMPT_MAX_LENGTH,
-  POLLINATIONS_PROXY_PATH,
-  POLLINATIONS_TIMEOUT_MS,
   quantizeRgbaToEink16Grayscale,
-  resetPollinationsCooldown,
-  STRICT_EINK_STYLE_CLAUSE,
+  trimPromptOnPhraseBoundary,
+  ULTRA_WIDE_ENGRAVING_HEADPIECE_PROMPT,
+  generateParagraphIllustration,
+  getLastPollinationsOutcome,
+  getLastPollinationsRequestTime,
+  IMAGE_MODEL_CANDIDATES,
+  MAX_ILLUSTRATION_WIDTH_PX,
+  POLLINATIONS_RATE_LIMIT_MS,
+  resetCachedImageModelForTests,
+  resetPollinationsRateLimit,
 } from './imageGenerator';
-import { createAppServer } from '../../server';
 
 function createMemoryStorage(): KeyValueStorage {
   const map = new Map<string, string>();
@@ -163,11 +168,20 @@ test('T008: apiKeyManager игнорирует process.env.GEMINI_API_KEY без
   );
 });
 
-test('T009–T010: buildTurnPromptFromState сжимает историю до последних 5 параграфов и формирует промпт', () => {
-  const baseState = createInitialGameState();
+test('T009–T010 & T081: buildTurnPromptFromState сжимает историю до последних 12 параграфов и включает Память летописи', () => {
+  assert.equal(MAX_HISTORY_CONTEXT_ITEMS, 12);
+  assert.equal(MAX_PARAGRAPH_NUMBER, 550);
+
+  const baseState = createInitialGameState(undefined, undefined, 'pathfinder');
+  const historyNums = [1, 12, 24, 38, 51, 77, 104, 125, 160, 210, 275, 340, 412, 488, 520];
   const stateWithHistory = {
     ...baseState,
-    history: [1, 12, 24, 38, 51, 77, 104].map((num) => ({
+    chronicleMemory: {
+      worldAnchors: ['Владыка Малкор', 'Скипетр Королей'],
+      keyFacts: ['Пощадил старого гоблина у моста'],
+    },
+    clues: ['Тайное слово Зола'],
+    history: historyNums.map((num) => ({
       number: num,
       summary: `Событие параграфа ${num}`,
       choiceMade: `Переход из ${num}`,
@@ -180,13 +194,18 @@ test('T009–T010: buildTurnPromptFromState сжимает историю до �
     diceOutcome: 'Проверка Удачи УСПЕШНА (выпало 5 при Удаче 9)',
   });
 
-  // Должны остаться только последние 5 записей (24, 38, 51, 77, 104)
-  assert.equal(promptParams.historySummary.length, 5);
-  assert.ok(promptParams.historySummary[0].includes('§ 24'));
-  assert.ok(promptParams.historySummary[4].includes('§ 104'));
+  // Должны остаться последние 12 записей (начиная с § 38 до § 520)
+  assert.equal(promptParams.historySummary.length, 12);
+  assert.ok(promptParams.historySummary[0].includes('§ 38'));
+  assert.ok(promptParams.historySummary[11].includes('§ 520'));
 
   const promptText = buildTurnPrompt(promptParams);
   assert.ok(promptText.includes('СЕТТИНГ КВЕСТА: Тайна Чёрной Крепости'));
+  assert.ok(promptText.includes('ПАМЯТЬ ЛЕТОПИСИ:'));
+  assert.ok(promptText.includes('Владыка Малкор | Скипетр Королей'));
+  assert.ok(promptText.includes('Пощадил старого гоблина у моста'));
+  assert.ok(promptText.includes('Тайное слово Зола'));
+  assert.ok(promptText.includes('Происхождение: Следопыт'));
   assert.ok(promptText.includes('ДЕЙСТВИЕ ИГРОКА: Отпереть массивный засов (переход к § 142)'));
   assert.ok(
     promptText.includes('РЕЗУЛЬТАТ БРОСКА / БОЯ: Проверка Удачи УСПЕШНА (выпало 5 при Удаче 9)'),
@@ -302,166 +321,149 @@ test('T011: при отсутствии ключа generateNextParagraph выб�
   assert.equal(JSON.stringify(initialState), snapshotBefore);
 });
 
-test('Текстовые модели storyGenerator: актуальная цепочка gemini-3.8-flash -> gemini-4-hydrogen -> gemini-3.5-flash-lite и авто-переход при 404/429', async () => {
+test('STORY_MODEL_CANDIDATES содержит актуальную цепочку моделей и автоматически переключается при 404 и 429', async () => {
+  assert.equal(STORY_MODEL_NAME, 'gemini-3.8-flash');
   assert.deepEqual(STORY_MODEL_CANDIDATES, [
     'gemini-3.8-flash',
     'gemini-4-hydrogen',
     'gemini-3.5-flash-lite',
   ]);
-  assert.equal(STORY_MODEL_NAME, 'gemini-3.8-flash');
 
-  assert.equal(
-    isStoryModelFallbackError(
-      new Error('{"error":{"code":404,"message":"models/gemini-3.8-flash is not found","status":"NOT_FOUND"}}'),
-    ),
-    true,
-  );
-  assert.equal(
-    isStoryModelFallbackError(
-      new Error('{"error":{"code":429,"message":"Quota exceeded","status":"RESOURCE_EXHAUSTED"}}'),
-    ),
-    true,
-  );
-  assert.equal(
-    isStoryModelFallbackError(new Error('API_KEY_INVALID: bad key')),
-    false,
-  );
-  assert.equal(
-    isStoryModelFallbackError(new Error('PROXY_GENERATION_DISABLED')),
-    false,
-  );
+  resetCachedStoryModelForTests();
+  const storage = createMemoryStorage();
+  setStoredCustomApiKey('AIzaSyTestFallbackKey123', storage);
+  const initialState = createInitialGameState();
 
-  // Каскад проходит 404 -> 429 и успешно завершается на 3-й модели gemini-3.5-flash-lite
-  const cascadeOutcome = await executeStoryModelCascade(
-    STORY_MODEL_CANDIDATES,
-    async (modelName) => {
-      if (modelName === 'gemini-3.8-flash') {
-        throw new Error('{"error":{"code":404,"status":"NOT_FOUND"}}');
-      }
-      if (modelName === 'gemini-4-hydrogen') {
-        throw new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}');
-      }
-      return `ok:${modelName}`;
+  const attemptedModels: string[] = [];
+  const paragraph = await generateNextParagraph({
+    state: initialState,
+    chosenActionText: 'Открыть тяжёлую кованую дверь',
+    targetParagraph: 14,
+    storage,
+    client: {
+      models: {
+        generateContent: async ({ model }) => {
+          attemptedModels.push(model);
+          if (model === 'gemini-3.8-flash') {
+            throw new Error(
+              '{"error":{"code":404,"message":"models/gemini-3.8-flash is not found","status":"NOT_FOUND"}}',
+            );
+          }
+          if (model === 'gemini-4-hydrogen') {
+            throw new Error(
+              '{"error":{"code":429,"message":"Resource exhausted","status":"RESOURCE_EXHAUSTED"}}',
+            );
+          }
+          return {
+            text: JSON.stringify({
+              paragraphNumber: 14,
+              text: 'Вы входите в гулкий зал старой твердыни.',
+              illustrationPrompt: 'Echoing stone castle hall with iron chandeliers',
+              isMajorEvent: false,
+              stateChanges: {
+                staminaDelta: 0,
+                luckDelta: 0,
+                goldDelta: 0,
+                itemsAdded: [],
+                itemsRemoved: [],
+              },
+              choices: [
+                { id: 'c1', targetParagraph: 25, label: 'Идти к лестнице', type: 'normal' },
+                { id: 'c2', targetParagraph: 38, label: 'Осмотреть камин', type: 'normal' },
+              ],
+              isVictory: false,
+            }),
+          };
+        },
+      },
     },
-  );
-  assert.equal(cascadeOutcome.modelUsed, 'gemini-3.5-flash-lite');
-  assert.equal(cascadeOutcome.result, 'ok:gemini-3.5-flash-lite');
-  assert.deepEqual(cascadeOutcome.attemptedModels, [
+  });
+
+  assert.deepEqual(attemptedModels, [
     'gemini-3.8-flash',
     'gemini-4-hydrogen',
     'gemini-3.5-flash-lite',
   ]);
-
-  // При ошибке API_KEY_INVALID каскад немедленно останавливается на первой модели
-  const invalidKeyAttempts: string[] = [];
-  await assert.rejects(async () => {
-    await executeStoryModelCascade(STORY_MODEL_CANDIDATES, async (modelName) => {
-      invalidKeyAttempts.push(modelName);
-      throw new Error('API_KEY_INVALID');
-    });
-  });
-  assert.deepEqual(invalidKeyAttempts, ['gemini-3.8-flash']);
+  assert.equal(paragraph.number, 14);
+  resetCachedStoryModelForTests();
 });
 
-test('T030: imageGenerator использует трёхступенчатый каскад (Gemini 3.1 Image -> Pollinations.ai 10s JPEG -> офлайн null)', async () => {
-  clearIllustrationCache();
-
+test('T030: imageGenerator использует каскад gemini-3.1-flash-lite-image -> gemini-3.1-flash-image, строит промпты гравюр/обложек и возвращает null без ключа', async () => {
   assert.deepEqual(IMAGE_MODEL_CANDIDATES, [
     'gemini-3.1-flash-lite-image',
     'gemini-3.1-flash-image',
   ]);
-  assert.equal(EINK_ENGRAVING_MAX_WIDTH_PX, 600);
   assert.equal(EINK_COVER_MAX_WIDTH_PX, 420);
+  assert.equal(EINK_ENGRAVING_MAX_WIDTH_PX, 600);
   assert.equal(EINK_COMPRESSION_QUALITY, 0.75);
-  assert.equal(MAX_ILLUSTRATION_WIDTH_PX, 600);
-  assert.equal(POLLINATIONS_TIMEOUT_MS, 10_000);
-  assert.deepEqual(POLLINATIONS_COVER_DIMENSIONS, { width: 768, height: 1024 });
-  assert.deepEqual(POLLINATIONS_ENGRAVING_DIMENSIONS, { width: 1024, height: 440 });
-
-  // Проверка пропорционального масштабирования для обложек (420px) и гравюр (600px)
-  assert.deepEqual(calculateEinkTargetDimensions(768, 1024, EINK_COVER_MAX_WIDTH_PX), {
-    width: 420,
-    height: 560,
-  });
-  assert.deepEqual(calculateEinkTargetDimensions(1024, 440, EINK_ENGRAVING_MAX_WIDTH_PX), {
-    width: 600,
-    height: 258,
-  });
-  assert.deepEqual(calculateEinkTargetDimensions(300, 200, EINK_ENGRAVING_MAX_WIDTH_PX), {
-    width: 300,
-    height: 200,
-  });
-
-  // Проверка квантования Carta 1300 в чистые 16 градаций серого (кратные 17, alpha=255):
-  // светлые тона > 165 уходят строго в 255 (#FFFFFF), тёмные углубляются в тушевый штрих
-  assert.equal(EINK_WHITE_THRESHOLD, 165);
-  assert.equal(POLLINATIONS_COOLDOWN_MS, 46_000);
-  const samplePixels = new Uint8ClampedArray([
-    10, 10, 10, 200, // тёмный штрих -> 0
-    180, 180, 180, 255, // серый фон (> 165) -> 255 (#FFFFFF)
-    250, 240, 245, 128, // почти белый -> 255 (#FFFFFF)
-    120, 70, 35, 255, // тёмно-средний тон -> шаг 17
-  ]);
-  quantizeRgbaToEink16Grayscale(samplePixels);
-  for (let i = 0; i < samplePixels.length; i += 4) {
-    assert.equal(samplePixels[i], samplePixels[i + 1]);
-    assert.equal(samplePixels[i + 1], samplePixels[i + 2]);
-    assert.equal(samplePixels[i] % 17, 0);
-    assert.equal(samplePixels[i + 3], 255);
-  }
-  assert.equal(samplePixels[0], 0);
-  assert.equal(samplePixels[4], 255);
-  assert.equal(samplePixels[8], 255);
-
-  // В среде Node.js без DOM compressImageForEink безопасно возвращает исходный data URL
-  assert.equal(
-    await compressImageForEink('data:image/jpeg;base64,/9j/4AAQ', 420),
-    'data:image/jpeg;base64,/9j/4AAQ',
-  );
-
-  assert.equal(isGeminiImageFallbackError(new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}')), true);
-  assert.equal(isGeminiImageFallbackError(new Error('{"error":{"code":403,"status":"PERMISSION_DENIED"}}')), true);
-  assert.equal(isGeminiImageFallbackError(new Error('{"error":{"code":404,"status":"NOT_FOUND"}}')), true);
+  assert.equal(MAX_ILLUSTRATION_WIDTH_PX, 420);
+  assert.equal(POLLINATIONS_PROMPT_MAX_LENGTH, 750);
 
   const initialState = createInitialGameState();
   const coverPrompt = buildBookCoverPrompt(initialState.questPassport);
-  assert.ok(coverPrompt.includes(STRICT_EINK_STYLE_CLAUSE));
-  assert.ok(coverPrompt.includes('1990s'));
-  assert.ok(coverPrompt.includes('Larry Elmore'));
-  assert.ok(coverPrompt.endsWith('NO text, NO letters, NO borders.'));
-  assert.ok(coverPrompt.length <= POLLINATIONS_PROMPT_MAX_LENGTH);
-  assert.equal(/\b(oil|gouache|color palette)\b/i.test(coverPrompt), false);
+  assert.ok(coverPrompt.includes(CLASSIC_90S_BOOK_COVER_STYLE_FORMULA));
+  assert.ok(coverPrompt.includes('NO text'));
+  assert.ok(coverPrompt.includes('NO color'));
 
-  // Длинная завязка урезается по границе слова до сборки и никогда не обрезает хвост с запретами
-  const oversizedCoverPrompt = buildBookCoverPrompt({
-    ...initialState.questPassport,
-    coverPrompt:
-      'Ancient sunken cathedral hall filled with towering bone arches and ghostly knights marching in endless rows under flickering torchlight while dark waters rise across the carved flagstones ' +
-      'toward a shattered obsidian altar guarded by a winged bronze gargoyle statue holding an iron crown and broken sword',
-  });
-  assert.ok(oversizedCoverPrompt.length <= POLLINATIONS_PROMPT_MAX_LENGTH);
-  assert.ok(oversizedCoverPrompt.endsWith('NO text, NO letters, NO borders.'));
-
-  // Случайная завязка формирует лаконичный английский coverPromptEn, дающий короткий валидный промт
-  const randomTheme = generateRandomQuestTheme();
-  assert.ok(randomTheme.coverPromptEn.length > 20 && randomTheme.coverPromptEn.length < 180);
-  const randomCoverPrompt = buildBookCoverPrompt({
+  const customSteamQuest = {
     id: 'custom-quest',
-    title: randomTheme.title,
-    premise: randomTheme.theme,
-    coverPrompt: randomTheme.coverPromptEn,
-  });
-  assert.ok(randomCoverPrompt.length <= 650);
-  assert.ok(randomCoverPrompt.endsWith('NO text, NO letters, NO borders.'));
+    title: 'Паровой бастион «Горгулья»',
+    premise:
+      'Забрать сердце упавшей звезды из эфирного реактора на палубе дрейфующего парового бастиона «Горгулья», до того как иссякнет последний заряд эфирного фонаря',
+    coverPrompt: '',
+  };
+  const translatedScene = buildEnglishCoverSceneFromPremise(customSteamQuest);
+  assert.ok(translatedScene.includes('steam-powered sky bastion'));
+  assert.ok(translatedScene.includes('fallen star heart'));
+  assert.ok(translatedScene.includes('brass arcane lantern'));
 
-  const pollinationsSampleUrl = buildPollinationsImageUrl({
-    prompt: coverPrompt,
-    width: 768,
-    height: 1024,
-    seed: 4242,
-  });
-  assert.ok(pollinationsSampleUrl.startsWith('https://image.pollinations.ai/prompt/'));
-  assert.ok(pollinationsSampleUrl.includes('width=768&height=1024&model=flux&nologo=true&seed=4242'));
+  // Ролевой отбор (макс. 1 локация + 1 объект + 1 угроза), без перегруза сцены
+  const multiLocationQuest = {
+    id: 'multi-loc',
+    title: 'Подземелья Замка Ворона',
+    premise:
+      'Сквозь затопленные катакомбы в мрачном лесу к башням Замка Ворона за древним скипетром и гримуаром среди рунических печатей и стаи троллей',
+    coverPrompt: '',
+  };
+  const roleScene = buildEnglishCoverSceneFromPremise(multiLocationQuest);
+  assert.equal(roleScene.split(', ').length <= 3, true);
+  assert.ok(!roleScene.includes('primeval dark forest'));
+
+  const geminiCustomPrompt = buildBookCoverPrompt(customSteamQuest);
+  assert.ok(geminiCustomPrompt.includes(CLASSIC_90S_BOOK_COVER_STYLE_FORMULA));
+  assert.ok(geminiCustomPrompt.includes(customSteamQuest.premise));
+  assert.ok(
+    geminiCustomPrompt.indexOf('steam-powered sky bastion') <
+      geminiCustomPrompt.indexOf(CLASSIC_90S_BOOK_COVER_STYLE_FORMULA),
+  );
+
+  const pollinationsCustomPrompt =
+    buildCompactPollinationsCoverPrompt(customSteamQuest);
+  assert.equal(MAX_POLLINATIONS_COVER_PROMPT_LENGTH, 750);
+  assert.ok(
+    pollinationsCustomPrompt.endsWith(CLASSIC_90S_BOOK_COVER_STYLE_FORMULA),
+  );
+  assert.ok(
+    pollinationsCustomPrompt.indexOf('steam-powered sky bastion') <
+      pollinationsCustomPrompt.indexOf(CLASSIC_90S_BOOK_COVER_STYLE_FORMULA),
+  );
+  assert.ok(pollinationsCustomPrompt.length <= MAX_POLLINATIONS_COVER_PROMPT_LENGTH);
+
+  // Длинный англоязычный промпт аккуратно режется по границам фраз/слов, сохраняя точную формулу в пределах 750 символов
+  const longEnglishQuest = {
+    id: 'long-custom',
+    title: 'Длинная тема',
+    premise: 'A lone knight explores a sunken fortress',
+    coverPrompt:
+      'A lone medieval knight carrying a flickering iron lantern across a flooded cobblestone bridge, crumbling gothic fortress towers illuminated by violent violet lightning, ancient gargoyles perched along broken battlements, swirling storm mist rising from a dark chasm below, intricate bronze shield with dragon crest, moss-covered statues guarding an ancient iron portcullis above echoing vaults, weathered flagstones slick with cold rain, distant watchtower beacons burning along mountain peaks, heavy timber drawbridge chains straining in howling wind',
+  };
+  const longPollinationsPrompt = buildCompactPollinationsCoverPrompt(longEnglishQuest);
+  assert.ok(longPollinationsPrompt.length <= MAX_POLLINATIONS_COVER_PROMPT_LENGTH);
+  assert.ok(longPollinationsPrompt.endsWith(CLASSIC_90S_BOOK_COVER_STYLE_FORMULA));
+  assert.equal(
+    trimPromptOnPhraseBoundary('one two three, four five six, seven eight nine', 22),
+    'one two three',
+  );
 
   const engravingPrompt = buildParagraphIllustrationPrompt({
     number: 14,
@@ -469,38 +471,68 @@ test('T030: imageGenerator использует трёхступенчатый �
     illustrationPrompt: 'Stone dungeon corridor with an iron chest',
     isMajorEvent: false,
   });
-  assert.ok(
-    engravingPrompt.includes(
-      '1990s fantasy gamebook ultra-wide panoramic pen-and-ink woodcut engraving headpiece isolated on pure white #FFFFFF paper',
-    ),
-  );
-  assert.ok(engravingPrompt.length <= 420);
-  assert.ok(engravingPrompt.endsWith('NO frame, NO text, NO borders.'));
+  assert.ok(engravingPrompt.startsWith('Stone dungeon corridor with an iron chest.'));
+  assert.ok(engravingPrompt.includes(ULTRA_WIDE_ENGRAVING_HEADPIECE_PROMPT));
+  assert.ok(engravingPrompt.includes('black-and-white pen and ink woodcut engraving'));
 
-  // Фолбэк без illustrationPrompt не добавляет русское название книги в промт для Pollinations
-  const fallbackEngravingPrompt = buildParagraphIllustrationPrompt(
-    {
-      number: 7,
-      content: ['Тихий зал.'],
-      isMajorEvent: false,
-    },
-    initialState.questPassport,
-  );
-  assert.equal(/[а-яё]/i.test(fallbackEngravingPrompt), false);
-  assert.ok(fallbackEngravingPrompt.includes('Scene: Fantasy dungeon scene from chapter 7.'));
-
-  const majorSceneEngravingPrompt = buildParagraphIllustrationPrompt({
+  const majorScenePrompt = buildParagraphIllustrationPrompt({
     number: 85,
     content: ['Страж поднимает меч.'],
-    illustrationPrompt:
-      'Armored skeleton guardian before a royal throne surrounded by ruined pillars, shattered banners, and piles of ancient shields ' +
-      'extending across a vast cavernous hall filled with shadows and carved stone stairs descending into forgotten vaults below the citadel ' +
-      'while ancient iron braziers cast long jagged shadows across cracked marble steps and fallen statues along the gallery walls',
+    illustrationPrompt: 'Armored skeleton guardian before a royal throne',
     isMajorEvent: true,
   });
-  assert.ok(majorSceneEngravingPrompt.includes('1990s fantasy gamebook ultra-wide panoramic'));
-  assert.ok(majorSceneEngravingPrompt.length <= POLLINATIONS_PROMPT_MAX_LENGTH);
-  assert.ok(majorSceneEngravingPrompt.endsWith('NO frame, NO text, NO borders.'));
+  assert.ok(
+    majorScenePrompt.startsWith('Armored skeleton guardian before a royal throne.'),
+  );
+  assert.ok(majorScenePrompt.includes('panoramic'));
+  assert.ok(majorScenePrompt.includes('woodcut engraving'));
+  assert.ok(majorScenePrompt.includes('NO color'));
+
+  const longParagraphScene =
+    'Ancient vaulted stone bridge spanning a mist-filled chasm #FFFFFF, flickering iron wall sconces casting long shadows across mossy flagstones, hooded rogue crouching behind a cracked marble pillar while ghostly sentinels patrol the far archway, distant storm lightning illuminating jagged cavern spires';
+  const compactEngravingPrompt = buildCompactPollinationsParagraphPrompt({
+    number: 14,
+    content: ['Вы идёте по мосту.'],
+    illustrationPrompt: longParagraphScene,
+    isMajorEvent: false,
+  });
+  assert.equal(MAX_POLLINATIONS_PARAGRAPH_PROMPT_LENGTH, 750);
+  assert.ok(compactEngravingPrompt.length <= MAX_POLLINATIONS_PARAGRAPH_PROMPT_LENGTH);
+  assert.ok(compactEngravingPrompt.startsWith('Ancient vaulted stone bridge'));
+  assert.ok(!compactEngravingPrompt.includes('#FFFFFF'));
+  assert.ok(compactEngravingPrompt.endsWith(POLLINATIONS_INK_ENGRAVING_STYLE_FORMULA));
+
+  const compactMajorPrompt = buildCompactPollinationsParagraphPrompt({
+    number: 85,
+    content: ['Страж поднимает меч.'],
+    illustrationPrompt: 'Armored skeleton guardian before a royal throne',
+    isMajorEvent: true,
+  });
+  assert.ok(compactMajorPrompt.length <= MAX_POLLINATIONS_PARAGRAPH_PROMPT_LENGTH);
+  assert.ok(compactMajorPrompt.startsWith('Armored skeleton guardian'));
+  assert.ok(compactMajorPrompt.endsWith(POLLINATIONS_COLOR_PLATE_STYLE_FORMULA));
+  assert.ok(compactMajorPrompt.includes('NO color'));
+  assert.ok(compactMajorPrompt.includes('NO text'));
+
+  // T173: прямое усечение длинного промпта для Pollinations сохраняет стилевой хвост и запреты NO text, NO borders
+  const overlongRaw =
+    `${'ancient dark gothic stone dungeon corridor with flickering torches and iron chains, '.repeat(12)}end of corridor. ` +
+    'black ink woodcut engraving on pure white background, NO text, NO borders';
+  const clampedPollinations = clampPollinationsPromptPreservingTail(overlongRaw, 750);
+  assert.ok(clampedPollinations.length <= 750);
+  assert.ok(clampedPollinations.endsWith('NO text, NO borders'));
+  const urlWithLongPrompt = buildPollinationsImageUrl({
+    prompt: overlongRaw,
+    width: 768,
+    height: 1024,
+    seed: 555123,
+  });
+  const encodedPromptPart = urlWithLongPrompt
+    .split('/prompt/')[1]
+    .split('?')[0];
+  const decodedPrompt = decodeURIComponent(encodedPromptPart);
+  assert.ok(decodedPrompt.length <= 750);
+  assert.ok(decodedPrompt.endsWith('NO text, NO borders'));
 
   // Проверка извлечения inlineData из структуры ответа @google/genai
   const extracted = extractInlineImageFromResponse({
@@ -550,331 +582,490 @@ test('T030: imageGenerator использует трёхступенчатый �
     if (prevApiKey !== undefined) process.env.API_KEY = prevApiKey;
     if (prevGeminiKey !== undefined) process.env.GEMINI_API_KEY = prevGeminiKey;
   }
+});
 
-  // Шаг 1: Gemini возвращает 404 на первой модели, успешно отвечает вторая (Pollinations не вызывается)
-  let pollinationsCalled = false;
-  const geminiModelsTried: string[] = [];
-  const tier1Cover = await generateBookCoverIllustration(initialState.questPassport, {
+test('imageGenerator: резерв Pollinations.ai (768x1024 / 1024x448, таймаут 10с, таймер 46с) и детектор заглушки «Free limit reached»', async () => {
+  clearIllustrationCache();
+  resetCachedImageModelForTests();
+  resetPollinationsRateLimit();
+
+  const storage = createMemoryStorage();
+  setStoredCustomApiKey('AIzaSyFreeTierKey123', storage);
+  const initialState = createInitialGameState();
+
+  const url = buildPollinationsImageUrl({
+    prompt: 'Classic 1990s fantasy book cover',
+    width: 768,
+    height: 1024,
+    seed: 123456,
+  });
+  assert.ok(
+    url.startsWith(
+      'https://image.pollinations.ai/prompt/Classic%201990s%20fantasy%20book%20cover?width=768&height=1024&model=flux&nologo=true&seed=123456',
+    ),
+  );
+
+  // 1. При 429/403 от Gemini срабатывает Pollinations с размерами 768x1024 и возвращает data:image/jpeg;base64,...
+  const attemptedImageModels: string[] = [];
+  const requestedUrls: string[] = [];
+  let fakeNow = 100_000;
+
+  const mockJpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  const coverUrl = await generateBookCoverIllustration(initialState.questPassport, {
     forceRefresh: true,
-    deps: {
-      invokeGeminiImage: async (modelName) => {
-        geminiModelsTried.push(modelName);
-        if (modelName === 'gemini-3.1-flash-lite-image') {
-          throw new Error('{"error":{"code":404,"status":"NOT_FOUND"}}');
-        }
-        return {
-          candidates: [
-            {
-              content: {
-                parts: [{ inlineData: { mimeType: 'image/jpeg', data: '/9j/4AAQSkZJRg==' } }],
-              },
-            },
-          ],
-        };
+    storage,
+    nowFn: () => fakeNow,
+    geminiClient: {
+      models: {
+        generateContent: async ({ model }) => {
+          attemptedImageModels.push(model);
+          throw new Error(
+            '{"error":{"code":429,"message":"Quota exceeded on free tier","status":"RESOURCE_EXHAUSTED"}}',
+          );
+        },
+      },
+    },
+    fetchFn: (async (input: RequestInfo | URL) => {
+      requestedUrls.push(String(input));
+      return new Response(mockJpegBytes, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    }) as typeof fetch,
+  });
+
+  assert.deepEqual(attemptedImageModels, [
+    'gemini-3.1-flash-lite-image',
+    'gemini-3.1-flash-image',
+  ]);
+  assert.equal(requestedUrls.length, 1);
+  assert.ok(requestedUrls[0].includes('width=768&height=1024&model=flux&nologo=true'));
+  assert.ok(coverUrl?.startsWith('data:image/jpeg;base64,'));
+  assert.equal(getLastPollinationsRequestTime(), 100_000);
+
+  // 2. Умный таймер 46 секунд: повторный запрос через 20 секунд НЕ обращается к Pollinations и возвращает null
+  fakeNow += 20_000;
+  let fetchCalledWithinCooldown = false;
+  const skippedResult = await generateParagraphIllustration(
+    {
+      number: 7,
+      content: ['Узкий тоннель.'],
+      illustrationPrompt: 'Narrow tunnel',
+      isMajorEvent: false,
+    },
+    initialState.questPassport,
+    {
+      forceRefresh: true,
+      storage,
+      nowFn: () => fakeNow,
+      geminiClient: {
+        models: {
+          generateContent: async () => {
+            throw new Error('{"error":{"code":403,"status":"PERMISSION_DENIED"}}');
+          },
+        },
       },
       fetchFn: (async () => {
-        pollinationsCalled = true;
-        throw new Error('Should not be called');
+        fetchCalledWithinCooldown = true;
+        return new Response(mockJpegBytes, { status: 200 });
       }) as typeof fetch,
     },
-  });
-  assert.deepEqual(geminiModelsTried, ['gemini-3.1-flash-lite-image', 'gemini-3.1-flash-image']);
-  assert.equal(pollinationsCalled, false);
-  assert.equal(tier1Cover, 'data:image/jpeg;base64,/9j/4AAQSkZJRg==');
+  );
+  assert.equal(fetchCalledWithinCooldown, false);
+  assert.equal(skippedResult, null);
 
-  // Шаг 2: Gemini возвращает 429/403 (Free Tier без биллинга) -> автоматический переход на Pollinations.ai
-  // Проверка для обложки (768x1024) и для панорамной гравюры (1024x440)
-  const fetchedUrls: string[] = [];
-  const fakeJpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
-  const mockOkFetch = (async (input: string | URL | Request) => {
-    fetchedUrls.push(String(input));
-    return {
-      ok: true,
-      headers: new Headers({ 'content-type': 'image/jpeg' }),
-      arrayBuffer: async () => fakeJpegBytes.buffer,
-    } as unknown as Response;
-  }) as typeof fetch;
-
-  let fakeNowMs = 1_000_000;
-  const tier2Cover = await generateBookCoverIllustration(initialState.questPassport, {
-    forceRefresh: true,
-    deps: {
-      invokeGeminiImage: async () => {
-        throw new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}');
-      },
-      fetchFn: mockOkFetch,
-      nowFn: () => fakeNowMs,
-    },
-  });
-  assert.ok(tier2Cover?.startsWith('data:image/jpeg;base64,'));
-  assert.ok(fetchedUrls[0]?.includes('width=768&height=1024&model=flux&nologo=true&seed='));
-
-  // Повторный запрос раньше 46 секунд блокируется cooldown-таймером и возвращает null
-  fakeNowMs += 10_000;
-  const cooldownBlocked = await generateParagraphIllustration(
+  // 3. Через 46+ секунд (46_000 мс) запрос гравюры снова идёт в Pollinations с размером 1024x448
+  fakeNow += POLLINATIONS_RATE_LIMIT_MS;
+  const engravingUrls: string[] = [];
+  const engravingResult = await generateParagraphIllustration(
     {
-      number: 13,
-      content: ['Тихий коридор.'],
-      illustrationPrompt: 'Quiet stone corridor',
+      number: 8,
+      content: ['Старый мост.'],
+      illustrationPrompt: 'Old stone bridge over misty chasm',
       isMajorEvent: false,
     },
     initialState.questPassport,
     {
       forceRefresh: true,
-      deps: {
-        invokeGeminiImage: async () => {
-          throw new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}');
+      storage,
+      nowFn: () => fakeNow,
+      geminiClient: {
+        models: {
+          generateContent: async () => {
+            throw new Error('{"error":{"code":404,"status":"NOT_FOUND"}}');
+          },
         },
-        fetchFn: mockOkFetch,
-        nowFn: () => fakeNowMs,
       },
+      fetchFn: (async (input: RequestInfo | URL) => {
+        engravingUrls.push(String(input));
+        return new Response(mockJpegBytes, {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        });
+      }) as typeof fetch,
     },
   );
-  assert.equal(cooldownBlocked, null);
-  assert.equal(fetchedUrls.length, 1);
+  assert.equal(engravingUrls.length, 1);
+  assert.ok(engravingUrls[0].includes('width=1024&height=448&model=flux&nologo=true'));
+  assert.ok(engravingResult?.startsWith('data:image/jpeg;base64,'));
 
-  // Спустя >= 46 секунд Pollinations.ai снова разрешается
-  fakeNowMs += 37_000;
-  const tier2Engraving = await generateParagraphIllustration(
+  // 4. При таймауте Pollinations безопасно возвращает null (Шаг 3: офлайн-резерв)
+  fakeNow += POLLINATIONS_RATE_LIMIT_MS + 1000;
+  const timeoutResult = await generateParagraphIllustration(
     {
-      number: 14,
-      content: ['Каменный свод уходит во тьму.'],
-      illustrationPrompt: 'Vaulted stone crypt with burning iron braziers',
+      number: 9,
+      content: ['Зал теней.'],
+      illustrationPrompt: 'Hall of shadows',
       isMajorEvent: false,
     },
     initialState.questPassport,
     {
       forceRefresh: true,
-      deps: {
-        invokeGeminiImage: async () => {
-          throw new Error('{"error":{"code":403,"status":"PERMISSION_DENIED"}}');
+      storage,
+      nowFn: () => fakeNow,
+      timeoutMs: 25,
+      geminiClient: {
+        models: {
+          generateContent: async () => {
+            throw new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}');
+          },
         },
-        fetchFn: mockOkFetch,
-        nowFn: () => fakeNowMs,
       },
-    },
-  );
-  assert.ok(tier2Engraving?.startsWith('data:image/jpeg;base64,'));
-  assert.ok(fetchedUrls[1]?.includes('width=1024&height=440&model=flux&nologo=true&seed='));
-
-  // Явная кнопка «Нарисовать обложку» без ключа Gemini (allowAnonymousPollinations: true) обращается к Pollinations.ai
-  resetPollinationsCooldown();
-  const anonCover = await generateBookCoverIllustration(initialState.questPassport, {
-    forceRefresh: true,
-    allowAnonymousPollinations: true,
-    storage: emptyStorage,
-    deps: {
-      fetchFn: mockOkFetch,
-      nowFn: () => 5_000_000,
-    },
-  });
-  assert.ok(anonCover?.startsWith('data:image/jpeg;base64,'));
-  assert.equal(fetchedUrls.length, 3);
-
-  // Шаг 3: И Gemini (429), и Pollinations (таймаут) недоступны -> возвращается null для офлайн-резерва
-  resetPollinationsCooldown();
-  const tier3OfflineFallback = await generateParagraphIllustration(
-    {
-      number: 27,
-      content: ['Впереди слышен шорох.'],
-      illustrationPrompt: 'Ancient mossy stone archway',
-      isMajorEvent: false,
-    },
-    initialState.questPassport,
-    {
-      forceRefresh: true,
-      deps: {
-        invokeGeminiImage: async () => {
-          throw new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}');
-        },
-        pollinationsTimeoutMs: 40,
-        nowFn: () => 6_000_000,
-        fetchFn: (async (_input: string | URL | Request, init?: RequestInit) => {
-          return await new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => {
-              reject(new Error('AbortError'));
-            });
+      fetchFn: ((_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new Error('Aborted due to timeout'));
           });
-        }) as typeof fetch,
-      },
+        })) as typeof fetch,
     },
   );
-  assert.equal(tier3OfflineFallback, null);
+  assert.equal(timeoutResult, null);
 
-  // Детектор белой плашки заглушки Pollinations («Free limit reached» в нижних 18% изображения)
-  const w = 100;
-  const h = 100;
-  const bannerPixels = new Uint8ClampedArray(w * h * 4);
-  for (let y = 0; y < h; y += 1) {
-    for (let x = 0; x < w; x += 1) {
-      const idx = (y * w + x) * 4;
+  // 5. Детектор заглушки «Free limit reached» в нижних 18% изображения
+  const width = 100;
+  const height = 100;
+  const fillPixel = (
+    buf: Uint8ClampedArray,
+    x: number,
+    y: number,
+    r: number,
+    g: number,
+    b: number,
+  ) => {
+    const idx = (y * width + x) * 4;
+    buf[idx] = r;
+    buf[idx + 1] = g;
+    buf[idx + 2] = b;
+    buf[idx + 3] = 255;
+  };
+
+  // 5a. Синтетическая заглушка: верхние 82% цветные, нижние 18% — чистый белый прямоугольник с мелким текстом по центру
+  const placeholderPixels = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
       if (y < 82) {
-        // Верхние 82% — иллюстрация
-        bannerPixels[idx] = 60;
-        bannerPixels[idx + 1] = 60;
-        bannerPixels[idx + 2] = 60;
-        bannerPixels[idx + 3] = 255;
+        fillPixel(placeholderPixels, x, y, 40, 60, 120);
       } else {
-        // Нижние 18% — чистый белый прямоугольник с мелким тёмным текстом по центру
-        const isCenteredText = y >= 88 && y <= 93 && x >= 35 && x <= 65 && x % 2 === 0;
-        const val = isCenteredText ? 20 : 255;
-        bannerPixels[idx] = val;
-        bannerPixels[idx + 1] = val;
-        bannerPixels[idx + 2] = val;
-        bannerPixels[idx + 3] = 255;
+        // Белый фон прямоугольника
+        fillPixel(placeholderPixels, x, y, 255, 255, 255);
       }
     }
   }
-  assert.equal(isPollinationsPlaceholderRgba(bannerPixels, w, h), true);
-
-  // Обычная тёмная/детальная гравюра по всему кадру не считается заглушкой
-  const engravingPixels = new Uint8ClampedArray(w * h * 4).fill(40);
-  for (let i = 3; i < engravingPixels.length; i += 4) engravingPixels[i] = 255;
-  assert.equal(isPollinationsPlaceholderRgba(engravingPixels, w, h), false);
-
-  // Полностью белый лист без текста по центру тоже не считается заглушкой
-  const pureWhitePixels = new Uint8ClampedArray(w * h * 4).fill(255);
-  assert.equal(isPollinationsPlaceholderRgba(pureWhitePixels, w, h), false);
-
-  // Детектор цветной заглушки Pollinations (> 15% пикселей с max(R,G,B) - min(R,G,B) > 45)
-  assert.equal(POLLINATIONS_COLOR_SATURATION_THRESHOLD, 45);
-  assert.equal(POLLINATIONS_MAX_COLORFUL_PIXEL_RATIO, 0.15);
-  const colorfulPixels = new Uint8ClampedArray(w * h * 4);
-  for (let i = 0; i < colorfulPixels.length; i += 4) {
-    // Яркий бирюзово-розовый фон (> 45 разницы каналов по 100% кадра)
-    colorfulPixels[i] = 240;
-    colorfulPixels[i + 1] = 40;
-    colorfulPixels[i + 2] = 190;
-    colorfulPixels[i + 3] = 255;
-  }
-  assert.equal(isPollinationsColorfulPlaceholderRgba(colorfulPixels, w, h), true);
-  assert.equal(isPollinationsPlaceholderRgba(colorfulPixels, w, h), true);
-
-  // До 10% цветных пикселей не отбрасываются как заглушка
-  const mostlyMonochromePixels = new Uint8ClampedArray(w * h * 4);
-  for (let p = 0; p < w * h; p += 1) {
-    const idx = p * 4;
-    if (p < w * h * 0.1) {
-      mostlyMonochromePixels[idx] = 200;
-      mostlyMonochromePixels[idx + 1] = 50;
-      mostlyMonochromePixels[idx + 2] = 50;
-    } else {
-      mostlyMonochromePixels[idx] = 30;
-      mostlyMonochromePixels[idx + 1] = 30;
-      mostlyMonochromePixels[idx + 2] = 30;
+  // Мелкий тёмный текст по центру (x: 35..65, y: 89..93)
+  for (let y = 89; y <= 93; y++) {
+    for (let x = 35; x <= 65; x += 2) {
+      fillPixel(placeholderPixels, x, y, 30, 30, 30);
     }
-    mostlyMonochromePixels[idx + 3] = 255;
   }
-  assert.equal(isPollinationsColorfulPlaceholderRgba(mostlyMonochromePixels, w, h), false);
+  assert.equal(
+    detectPollinationsLimitPlaceholder({ width, height, data: placeholderPixels }),
+    true,
+  );
 
-  // Прокси URL и каскад всех ошибок Gemini (PROXY_GENERATION_DISABLED, 400, сеть, только текст) -> Pollinations
-  const proxySampleUrl = buildPollinationsProxyUrl({
-    prompt: coverPrompt,
-    width: 768,
-    height: 1024,
-    seed: 777,
-  });
-  assert.ok(proxySampleUrl.startsWith(`${POLLINATIONS_PROXY_PATH}?`));
-  assert.ok(proxySampleUrl.includes('width=768&height=1024&model=flux&nologo=true&seed=777'));
-
-  const allFallbackErrors = [
-    new Error('PROXY_GENERATION_DISABLED'),
-    new Error('{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Bad image arg"}}'),
-    new TypeError('Failed to fetch'),
-  ];
-  for (const err of allFallbackErrors) {
-    assert.equal(isGeminiImageFallbackError(err), true);
-    resetPollinationsCooldown();
-    let fallbackFetchHits = 0;
-    const detailedRes = await generateBookCoverIllustrationDetailed(initialState.questPassport, {
-      forceRefresh: true,
-      deps: {
-        invokeGeminiImage: async () => {
-          throw err;
-        },
-        fetchFn: (async () => {
-          fallbackFetchHits += 1;
-          return {
-            ok: true,
-            headers: new Headers({ 'content-type': 'image/jpeg' }),
-            arrayBuffer: async () => fakeJpegBytes.buffer,
-          } as unknown as Response;
-        }) as typeof fetch,
-        nowFn: () => 8_000_000,
-      },
-    });
-    assert.equal(fallbackFetchHits, 1);
-    assert.equal(detailedRes.source, 'pollinations');
-    assert.ok(detailedRes.url?.startsWith('data:image/jpeg;base64,'));
+  // 5b. Реальная живописная обложка: тёмные цвета доходят до самого низа -> false
+  const realCoverPixels = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      fillPixel(realCoverPixels, x, y, 35, 22, 18);
+    }
   }
+  assert.equal(
+    detectPollinationsLimitPlaceholder({ width, height, data: realCoverPixels }),
+    false,
+  );
 
-  // Текстовый ответ Gemini без inlineData также переходит на Pollinations
-  resetPollinationsCooldown();
-  const textOnlyFallback = await generateBookCoverIllustrationDetailed(initialState.questPassport, {
-    forceRefresh: true,
-    deps: {
-      invokeGeminiImage: async () => ({
-        candidates: [{ content: { parts: [{ text: 'Cannot generate image' }] } }],
-      }),
-      fetchFn: mockOkFetch,
-      nowFn: () => 9_000_000,
-    },
-  });
-  assert.equal(textOnlyFallback.source, 'pollinations');
-  assert.ok(textOnlyFallback.url?.startsWith('data:image/jpeg;base64,'));
+  // 5c. Чистый белый лист без текста внизу -> false
+  const emptyWhitePixels = new Uint8ClampedArray(width * height * 4).fill(255);
+  assert.equal(
+    detectPollinationsLimitPlaceholder({ width, height, data: emptyWhitePixels }),
+    false,
+  );
 
-  // allowPollinationsWithoutKey: true + точные подсказки userNotice для паузы 46 сек. и перегрузки сервиса
-  resetPollinationsCooldown();
-  let noticeClock = 10_000_000;
-  const overloadedRes = await generateBookCoverIllustrationDetailed(initialState.questPassport, {
-    forceRefresh: true,
-    allowPollinationsWithoutKey: true,
-    storage: emptyStorage,
-    deps: {
-      fetchFn: (async () => ({ ok: false, status: 503 }) as Response) as typeof fetch,
-      nowFn: () => noticeClock,
-    },
-  });
-  assert.equal(overloadedRes.url, null);
-  assert.equal(overloadedRes.failureReason, 'pollinations_overloaded');
-  assert.ok(overloadedRes.userNotice?.includes('перегружен'));
-
-  noticeClock += 10_000;
-  const cooldownNoticeRes = await generateBookCoverIllustrationDetailed(initialState.questPassport, {
-    forceRefresh: true,
-    allowPollinationsWithoutKey: true,
-    storage: emptyStorage,
-    deps: {
-      fetchFn: mockOkFetch,
-      nowFn: () => noticeClock,
-    },
-  });
-  assert.equal(cooldownNoticeRes.url, null);
-  assert.equal(cooldownNoticeRes.failureReason, 'pollinations_cooldown');
-  assert.equal(cooldownNoticeRes.cooldownRemainingSeconds, 36);
-  assert.ok(cooldownNoticeRes.userNotice?.includes('36 сек.'));
+  resetPollinationsRateLimit();
+  clearIllustrationCache();
 });
 
-test('Серверный прокси /api/pollinations-image валидирует prompt и возвращает 400/404 без падений', async () => {
-  const app = createAppServer();
-  const server = app.listen(0, '127.0.0.1');
+test('imageGenerator: Pollinations.ai запускается без ключа (allowPollinationsWithoutKey), при PROXY_GENERATION_DISABLED / 400 / пустом inlineData и не блокирует повтор при таймауте', async () => {
+  clearIllustrationCache();
+  resetCachedImageModelForTests();
+  resetPollinationsRateLimit();
+
+  const emptyStorage = createMemoryStorage();
+  const initialState = createInitialGameState();
+  const mockJpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  const prevApiKey = process.env.API_KEY;
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
+  delete process.env.API_KEY;
+  delete process.env.GEMINI_API_KEY;
+
   try {
-    await new Promise<void>((resolve, reject) => {
-      server.once('listening', resolve);
-      server.once('error', reject);
-    });
-    const address = server.address();
-    assert.ok(address && typeof address === 'object');
-    const baseUrl = `http://127.0.0.1:${address.port}`;
+    let fakeNow = 200_000;
+    const keylessUrls: string[] = [];
 
-    const missingPromptRes = await fetch(`${baseUrl}/api/pollinations-image`);
-    assert.equal(missingPromptRes.status, 400);
+    // 1. Без ключа + allowPollinationsWithoutKey: true -> сразу рисует обложку через Pollinations.ai
+    const keylessCover = await generateBookCoverIllustration(
+      initialState.questPassport,
+      {
+        forceRefresh: true,
+        allowPollinationsWithoutKey: true,
+        storage: emptyStorage,
+        nowFn: () => fakeNow,
+        fetchFn: (async (input: RequestInfo | URL) => {
+          keylessUrls.push(String(input));
+          return new Response(mockJpegBytes, {
+            status: 200,
+            headers: { 'content-type': 'image/jpeg' },
+          });
+        }) as typeof fetch,
+      },
+    );
 
-    const unknownRouteRes = await fetch(`${baseUrl}/api/does-not-exist`);
-    assert.equal(unknownRouteRes.status, 404);
+    assert.equal(keylessUrls.length, 1);
+    assert.ok(keylessCover?.startsWith('data:image/jpeg;base64,'));
+    assert.equal(getLastPollinationsOutcome(), 'success');
+
+    // 2. С ключом, когда Gemini возвращает PROXY_GENERATION_DISABLED -> не обрывается, а идёт в Pollinations
+    const keyStorage = createMemoryStorage();
+    setStoredCustomApiKey('AIzaSyTestUserKey12345', keyStorage);
+    fakeNow += POLLINATIONS_RATE_LIMIT_MS + 1000;
+    const proxyTriedModels: string[] = [];
+    const proxyFallbackUrls: string[] = [];
+
+    const proxyFallbackCover = await generateBookCoverIllustration(
+      initialState.questPassport,
+      {
+        forceRefresh: true,
+        storage: keyStorage,
+        nowFn: () => fakeNow,
+        geminiClient: {
+          models: {
+            generateContent: async ({ model }) => {
+              proxyTriedModels.push(model);
+              throw new Error(
+                '{"error":{"code":403,"message":"PROXY_GENERATION_DISABLED"}}',
+              );
+            },
+          },
+        },
+        fetchFn: (async (input: RequestInfo | URL) => {
+          proxyFallbackUrls.push(String(input));
+          return new Response(mockJpegBytes, {
+            status: 200,
+            headers: { 'content-type': 'image/jpeg' },
+          });
+        }) as typeof fetch,
+      },
+    );
+
+    // При PROXY_GENERATION_DISABLED цикл сразу прерывается после первой модели и уходит в Pollinations
+    assert.equal(proxyTriedModels.length, 1);
+    assert.equal(proxyFallbackUrls.length, 1);
+    assert.ok(proxyFallbackCover?.startsWith('data:image/jpeg;base64,'));
+
+    // 3. С ключом, когда Gemini возвращает 400 или текст без inlineData -> тоже уходит в Pollinations
+    fakeNow += POLLINATIONS_RATE_LIMIT_MS + 1000;
+    const textOnlyFallbackUrls: string[] = [];
+    const textOnlyCover = await generateBookCoverIllustration(
+      initialState.questPassport,
+      {
+        forceRefresh: true,
+        storage: keyStorage,
+        nowFn: () => fakeNow,
+        geminiClient: {
+          models: {
+            generateContent: async () => ({
+              candidates: [{ content: { parts: [{ text: 'Cannot render image' }] } }],
+            }),
+          },
+        },
+        fetchFn: (async (input: RequestInfo | URL) => {
+          textOnlyFallbackUrls.push(String(input));
+          return new Response(mockJpegBytes, {
+            status: 200,
+            headers: { 'content-type': 'image/jpeg' },
+          });
+        }) as typeof fetch,
+      },
+    );
+    assert.equal(textOnlyFallbackUrls.length, 1);
+    assert.ok(textOnlyCover?.startsWith('data:image/jpeg;base64,'));
+
+    // 4. При таймауте Pollinations таймер откатывается, позволяя мгновенный повтор
+    fakeNow += POLLINATIONS_RATE_LIMIT_MS + 1000;
+    const beforeTimeoutStamp = getLastPollinationsRequestTime();
+    const timedOut = await generateBookCoverIllustration(
+      initialState.questPassport,
+      {
+        forceRefresh: true,
+        allowPollinationsWithoutKey: true,
+        storage: emptyStorage,
+        nowFn: () => fakeNow,
+        timeoutMs: 15,
+        fetchFn: ((_input: RequestInfo | URL, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new Error('Timeout aborted'));
+            });
+          })) as typeof fetch,
+      },
+    );
+    assert.equal(timedOut, null);
+    assert.equal(getLastPollinationsOutcome(), 'network_or_timeout');
+    assert.equal(getLastPollinationsRequestTime(), beforeTimeoutStamp);
   } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (prevApiKey !== undefined) process.env.API_KEY = prevApiKey;
+    if (prevGeminiKey !== undefined) process.env.GEMINI_API_KEY = prevGeminiKey;
+    resetPollinationsRateLimit();
+    clearIllustrationCache();
   }
+});
+
+test('T174 & T175: квантование в 16 градаций серого E Ink с подъёмом теней, фильтр цветных заглушек (>15%) и лимит RAM-кэша <= 12', async () => {
+  // 1. Квантование в 16 градаций E Ink (0, 17, ..., 255):
+  //    - чистая бумага (>230 после подъёма) -> 255
+  //    - тёмная фактура (35) НЕ проваливается в сплошной 0, оставаясь различимым тёмным полутоном (51)
+  //    - облака/полутон (170) НЕ выгорают в пустой 255, оставаясь светло-серым штрихом (204)
+  //    - прозрачный пиксель -> белый фон 255
+  const rawRgba = new Uint8ClampedArray([
+    225, 225, 225, 255, // светлая бумага -> 255
+    35, 35, 35, 255,    // тёмная деталь -> подъём теней сохраняет 51 (3*17) вместо чёрного пятна
+    170, 170, 170, 255, // светлый полутон -> 204 (12*17), не выгорает в 255
+    10, 10, 10, 0,      // полностью прозрачный пиксель -> белый фон 255
+  ]);
+  const quantized = quantizeRgbaToEink16Grayscale(rawRgba);
+  assert.equal(quantized[0], 255);
+  assert.equal(quantized[1], 255);
+  assert.equal(quantized[2], 255);
+  assert.equal(quantized[3], 255);
+
+  assert.equal(quantized[4] % 17, 0);
+  assert.equal(quantized[4], 51);
+  assert.equal(quantized[5], 51);
+  assert.equal(quantized[6], 51);
+  assert.equal(quantized[7], 255);
+
+  assert.equal(quantized[8] % 17, 0);
+  assert.equal(quantized[8], 204);
+  assert.equal(quantized[9], 204);
+  assert.equal(quantized[10], 204);
+
+  assert.equal(quantized[12], 255);
+  assert.equal(quantized[13], 255);
+  assert.equal(quantized[14], 255);
+  assert.equal(quantized[15], 255);
+
+  // С шириной width > 0 включается Bayer 4x4 дизеринг строго в шагах 17
+  const gradient = new Uint8ClampedArray(16 * 4);
+  for (let i = 0; i < 16; i += 1) {
+    gradient[i * 4] = 85;
+    gradient[i * 4 + 1] = 85;
+    gradient[i * 4 + 2] = 85;
+    gradient[i * 4 + 3] = 255;
+  }
+  const dithered = quantizeRgbaToEink16Grayscale(gradient, { width: 4 });
+  const uniqueLevels = new Set<number>();
+  for (let i = 0; i < 16; i += 1) {
+    assert.equal(dithered[i * 4] % 17, 0);
+    uniqueLevels.add(dithered[i * 4]);
+  }
+  assert.equal(uniqueLevels.size >= 2, true);
+
+  // 2. Детектор цветных абстрактных заглушек (>15% пикселей с max-min > 45)
+  const w = 10;
+  const h = 10;
+  const monoPixels = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h * 4; i += 4) {
+    monoPixels[i] = 40;
+    monoPixels[i + 1] = 42;
+    monoPixels[i + 2] = 44;
+    monoPixels[i + 3] = 255;
+  }
+  // 10% цветных пикселей (меньше порога 15%) -> допускается
+  for (let p = 0; p < 10; p += 1) {
+    monoPixels[p * 4] = 220;
+    monoPixels[p * 4 + 1] = 30;
+    monoPixels[p * 4 + 2] = 30;
+  }
+  assert.equal(
+    detectPollinationsColorPlaceholder({ width: w, height: h, data: monoPixels }),
+    false,
+  );
+  // 25% цветных пикселей (> 15%) -> отбраковывается
+  for (let p = 0; p < 25; p += 1) {
+    monoPixels[p * 4] = 220;
+    monoPixels[p * 4 + 1] = 30;
+    monoPixels[p * 4 + 2] = 180;
+  }
+  assert.equal(
+    detectPollinationsColorPlaceholder({ width: w, height: h, data: monoPixels }),
+    true,
+  );
+
+  // 3. Лимит RAM-кэша <= 12 записей
+  clearIllustrationCache();
+  assert.equal(MAX_ILLUSTRATION_CACHE_ENTRIES, 12);
+  const storage = createMemoryStorage();
+  setStoredCustomApiKey('AIzaSyCacheTestKey1234', storage);
+  const mockGemini = {
+    models: {
+      generateContent: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: 'image/png',
+                    data: 'iVBORw0KGgoAAAANSUhEUg==',
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    },
+  };
+
+  for (let i = 1; i <= 16; i += 1) {
+    await generateParagraphIllustration(
+      {
+        number: i,
+        content: [`Сцена ${i}`],
+        illustrationPrompt: `Dungeon room ${i}`,
+        isMajorEvent: false,
+      },
+      undefined,
+      {
+        storage,
+        geminiClient: mockGemini,
+      },
+    );
+  }
+  const statsAfter = getIllustrationCacheStats();
+  assert.ok(statsAfter.totalCount <= 12);
+  assert.equal(statsAfter.totalCount, 12);
+  clearIllustrationCache();
 });
 
 test('T052 & T055: normalizeGeneratedParagraph блокирует преждевременную победу (isVictory: true) до 55 параграфов и пропускает её на 55+ параграфе', () => {
@@ -930,7 +1121,7 @@ test('T052 & T055: normalizeGeneratedParagraph блокирует преждев
   assert.equal(allowedVictory.isEnding, 'victory');
   assert.equal(allowedVictory.choices.length, 0);
 
-  // В Акте IV (visitedCount = 54) босс с Мастерством 12 сохраняет Мастерство 12
+  // В Акте IV (visitedCount = 54) босс ограничивается жёсткими капами Мастерства 11 и Выносливости 14
   const act4BossParagraph = normalizeGeneratedParagraph(
     {
       paragraphNumber: 350,
@@ -949,7 +1140,51 @@ test('T052 & T055: normalizeGeneratedParagraph блокирует преждев
       visitedCount: 54,
     },
   );
-  assert.equal(act4BossParagraph.enemy?.skill, 12);
+  assert.equal(act4BossParagraph.enemy?.skill, 11);
+  assert.equal(act4BossParagraph.enemy?.stamina, 14);
+
+  // Проверка потолка врагов по актам (Акт I: 7/7, Акт II: 8/9, Акт III: 9/11) и новых черт
+  const act1Enemy = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 12,
+      text: 'Из зарослей выскакивает разбойник.',
+      enemy: { name: 'Засадный разбойник', skill: 10, stamina: 12, trait: 'ambusher' },
+      choices: [{ id: 'c1', targetParagraph: 13, label: 'Сразиться', type: 'combat' }],
+      isVictory: false,
+    },
+    { visitedCount: 6, narrativeMode: 'ACTION_ALLOWED', paragraphsSinceLastCombat: 3 },
+  );
+  assert.equal(act1Enemy.enemy?.skill, 7);
+  assert.equal(act1Enemy.enemy?.stamina, 7);
+  assert.equal(act1Enemy.enemy?.trait, 'ambusher');
+
+  const act2Enemy = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 45,
+      text: 'На мосту затаился мародёр.',
+      enemy: { name: 'Мостовой мародёр', skill: 10, stamina: 12, trait: 'cowardly' },
+      choices: [{ id: 'c1', targetParagraph: 46, label: 'Сразиться', type: 'combat' }],
+      isVictory: false,
+    },
+    { visitedCount: 12, narrativeMode: 'ACTION_ALLOWED', paragraphsSinceLastCombat: 3 },
+  );
+  assert.equal(act2Enemy.enemy?.skill, 8);
+  assert.equal(act2Enemy.enemy?.stamina, 9);
+  assert.equal(act2Enemy.enemy?.trait, 'cowardly');
+
+  const act3Enemy = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 120,
+      text: 'Обезумевший капитан бросается в атаку.',
+      enemy: { name: 'Безумный капитан', skill: 11, stamina: 15, trait: 'frenzied' },
+      choices: [{ id: 'c1', targetParagraph: 121, label: 'Сразиться', type: 'combat' }],
+      isVictory: false,
+    },
+    { visitedCount: 30, narrativeMode: 'ACTION_ALLOWED', paragraphsSinceLastCombat: 3 },
+  );
+  assert.equal(act3Enemy.enemy?.skill, 9);
+  assert.equal(act3Enemy.enemy?.stamina, 11);
+  assert.equal(act3Enemy.enemy?.trait, 'frenzied');
 });
 
 test('Narrative Pacing в storyGenerator: buildTurnPrompt передаёт режим темпа, а normalizeGeneratedParagraph принудительно обнуляет enemy в мирных параграфах после боя и в начале Акта I', () => {
@@ -1069,3 +1304,442 @@ test('Narrative Pacing в storyGenerator: buildTurnPrompt передаёт ре�
   assert.ok(allowedActionParagraph.enemy);
   assert.equal(allowedActionParagraph.enemy.name, 'Случайный гоблин');
 });
+
+test('Спецификация 007 (T081 & T087): нормализация диапазона 2..550, loreNote, черт врагов, canFlee, clue_required и полей Памяти летописи', () => {
+  assert.equal(normalizeChoiceType('CLUE_REQUIRED'), 'clue_required');
+  assert.equal(normalizeEnemyTrait('FIRE_VULNERABLE'), 'fire_vulnerable');
+  assert.equal(normalizeEnemyTrait('unknown_trait'), undefined);
+
+  const richParagraph = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 542,
+      text: 'На каменном постаменте лежит обгорелый лист судового журнала.\n\nИз тени поднимается древний древесный страж.',
+      loreNote: {
+        title: 'Обрывок журнала',
+        text: 'Огонь обращает корни Стража в пепел, а слово прохода — «Пепел».',
+      },
+      enemy: {
+        name: 'Корневой страж',
+        skill: 9,
+        stamina: 11,
+        trait: 'fire_vulnerable',
+        canFlee: false,
+      },
+      stateChanges: {
+        staminaDelta: 0,
+        luckDelta: 1,
+        goldDelta: -3,
+        provisionsDelta: 1,
+        itemsAdded: ['Амулет удачи'],
+        itemsRemoved: [],
+        worldAnchorsAdded: ['Проклятая роща Малгрима'],
+        chronicleFactsAdded: ['Узнал слабость Корневого стража к огню'],
+        cluesAdded: ['Пепел'],
+        cluesRemoved: ['Старый пароль'],
+      },
+      choices: [
+        {
+          id: 'c1',
+          targetParagraph: 549,
+          label: 'Произнести тайное слово у ворот',
+          type: 'clue_required',
+          requiredClue: 'Пепел',
+        },
+        {
+          id: 'c2',
+          targetParagraph: 550,
+          label: 'Сломанная условная ссылка без текста улики',
+          type: 'clue_required',
+          requiredClue: '   ',
+        },
+      ],
+      isVictory: false,
+    },
+    {
+      requestedParagraphNumber: 542,
+      usedParagraphNumbers: [1, 412],
+      visitedCount: 28,
+      narrativeMode: 'ACTION_ALLOWED',
+      paragraphsSinceLastCombat: 3,
+    },
+  );
+
+  assert.equal(richParagraph.number, 542);
+  assert.deepEqual(richParagraph.loreNote, {
+    title: 'Обрывок журнала',
+    text: 'Огонь обращает корни Стража в пепел, а слово прохода — «Пепел».',
+  });
+  assert.equal(richParagraph.enemy?.trait, 'fire_vulnerable');
+  assert.equal(richParagraph.enemy?.canFlee, false);
+  assert.equal(richParagraph.effects?.luckDelta, 1);
+  assert.equal(richParagraph.effects?.provisionsDelta, 1);
+  assert.deepEqual(richParagraph.effects?.worldAnchorsAdded, ['Проклятая роща Малгрима']);
+  assert.deepEqual(richParagraph.effects?.chronicleFactsAdded, [
+    'Узнал слабость Корневого стража к огню',
+  ]);
+  assert.deepEqual(richParagraph.effects?.cluesAdded, ['Пепел']);
+  assert.deepEqual(richParagraph.effects?.cluesRemoved, ['Старый пароль']);
+  assert.equal(richParagraph.choices[0].type, 'clue_required');
+  assert.equal(richParagraph.choices[0].requiredClue, 'Пепел');
+  assert.equal(richParagraph.choices[0].targetParagraph, 549);
+  assert.equal(richParagraph.choices[1].type, 'normal');
+  assert.equal(richParagraph.choices[1].targetParagraph, 550);
+});
+
+test('Спецификация 006 § 5 & AI-правила: нормализация endingCause (trap, defeat, victory) и защита экспозиции', () => {
+  // 1. В ранней экспозиции (visitedCount <= 5) или на § 1 преждевременный провал/ловушка блокируются
+  const blockedEarlyTrap = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 3,
+      text: 'Слишком ранняя западня.',
+      illustrationPrompt: 'A dark corridor',
+      isMajorEvent: false,
+      stateChanges: { staminaDelta: 0, luckDelta: 0, goldDelta: 0, itemsAdded: [], itemsRemoved: [] },
+      choices: [],
+      isVictory: false,
+      endingCause: 'trap',
+    },
+    { visitedCount: 3 },
+  );
+  assert.equal(blockedEarlyTrap.isEnding, null);
+  assert.ok(blockedEarlyTrap.choices.length >= 2);
+
+  // 2. После экспозиции (шаг 12) явная ловушка корректно оформляется как endingCause: 'trap'
+  const validTrap = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 94,
+      text: 'Вы проигнорировали предупреждение и провалились в яму с кольями.',
+      illustrationPrompt: 'Sprung pit trap',
+      isMajorEvent: false,
+      stateChanges: { staminaDelta: 0, luckDelta: 0, goldDelta: 0, itemsAdded: [], itemsRemoved: [] },
+      choices: [],
+      isVictory: false,
+      endingCause: 'trap',
+    },
+    { visitedCount: 12 },
+  );
+  assert.equal(validTrap.isEnding, 'defeat');
+  assert.equal(validTrap.endingCause, 'trap');
+  assert.equal(validTrap.choices.length, 0);
+
+  // 3. В кульминации (шаг 62) сюжетный провал сохраняет endingCause: 'defeat'
+  const culminationDefeat = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 488,
+      text: 'Ритуал завершился раньше, чем вы успели остановить заговорщиков.',
+      illustrationPrompt: 'Extinguished candle and torn map',
+      isMajorEvent: true,
+      stateChanges: { staminaDelta: 0, luckDelta: 0, goldDelta: 0, itemsAdded: [], itemsRemoved: [] },
+      choices: [],
+      isVictory: false,
+      endingCause: 'defeat',
+    },
+    { visitedCount: 62 },
+  );
+  assert.equal(culminationDefeat.isEnding, 'defeat');
+  assert.equal(culminationDefeat.endingCause, 'defeat');
+  assert.equal(culminationDefeat.choices.length, 0);
+
+  // 4. Победа разрешена после 55 шагов и маркируется endingCause: 'victory'
+  const victoryEnd = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 505,
+      text: 'Тёмный замысел сокрушён, а ваше имя войдёт в хронику.',
+      illustrationPrompt: 'Chronicle scroll and intact sword',
+      isMajorEvent: true,
+      stateChanges: { staminaDelta: 0, luckDelta: 0, goldDelta: 0, itemsAdded: [], itemsRemoved: [] },
+      choices: [],
+      isVictory: true,
+      endingCause: 'victory',
+    },
+    { visitedCount: 64 },
+  );
+  assert.equal(victoryEnd.isEnding, 'victory');
+  assert.equal(victoryEnd.endingCause, 'victory');
+  assert.equal(victoryEnd.choices.length, 0);
+});
+
+test('Спецификация 010 (T119): нормализация hiddenWhenLocked, consumedItems и страховка открытого перехода', () => {
+  // 1. Валидный скрытый выбор по предмету с расходом сохраняет hiddenWhenLocked и consumedItems
+  const withHiddenChoice = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 120,
+      text: 'Запертая кованая решётка преграждает путь в нижний каземат.',
+      stateChanges: {
+        staminaDelta: 0,
+        luckDelta: 0,
+        goldDelta: 0,
+        itemsAdded: [],
+        itemsRemoved: [],
+      },
+      choices: [
+        {
+          id: 'c-hidden-scroll',
+          targetParagraph: 135,
+          label: 'Разрядить магический замок свитком',
+          type: 'item_required',
+          requiredItem: 'Свиток Молнии',
+          hiddenWhenLocked: true,
+          consumedItems: ['Свиток Молнии'],
+        },
+        {
+          id: 'c-open-bypass',
+          targetParagraph: 141,
+          label: 'Пойти в обход по сырой галерее',
+          type: 'normal',
+          hiddenWhenLocked: true, // на normal-выборе флаг должен сбрасываться
+        },
+      ],
+      isVictory: false,
+    },
+    { visitedCount: 18 },
+  );
+
+  assert.equal(withHiddenChoice.choices[0]?.type, 'item_required');
+  assert.equal(withHiddenChoice.choices[0]?.hiddenWhenLocked, true);
+  assert.deepEqual(withHiddenChoice.choices[0]?.consumedItems, ['Свиток Молнии']);
+  assert.equal(withHiddenChoice.choices[1]?.type, 'normal');
+  assert.equal(withHiddenChoice.choices[1]?.hiddenWhenLocked, undefined);
+
+  // 2. Если модель вернула ТОЛЬКО скрытые выборы, нормализатор обязан дописать открытый переход
+  const allHiddenParagraph = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 215,
+      text: 'В полутемной крипте вы замечаете старый саркофаг и алтарь.',
+      stateChanges: {
+        staminaDelta: 0,
+        luckDelta: 0,
+        goldDelta: 0,
+        itemsAdded: [],
+        itemsRemoved: [],
+      },
+      choices: [
+        {
+          id: 'c-only-hidden-item',
+          targetParagraph: 222,
+          label: 'Поддеть плиту ломом',
+          type: 'item_required',
+          requiredItem: 'Железный лом',
+          hiddenWhenLocked: true,
+        },
+        {
+          id: 'c-only-hidden-clue',
+          targetParagraph: 230,
+          label: 'Прошептать тайное имя',
+          type: 'clue_required',
+          requiredClue: 'Имя хранителя',
+          hiddenWhenLocked: true,
+        },
+      ],
+      isVictory: false,
+    },
+    { visitedCount: 22 },
+  );
+
+  const openFallbacks = allHiddenParagraph.choices.filter(
+    (choice) =>
+      !choice.hiddenWhenLocked &&
+      choice.type !== 'item_required' &&
+      choice.type !== 'clue_required',
+  );
+  assert.equal(openFallbacks.length >= 1, true);
+  assert.equal(openFallbacks[0]?.type, 'normal');
+});
+
+test('Спецификация 011 (T130): слоты экипировки в промпте, нормализация requiredGold/consumedGold и автостраховка бесплатного перехода', () => {
+  // 1. buildTurnPromptFromState передаёт equippedGear отдельно от находок рюкзака (включая состояние Безоружен)
+  const baseState = createInitialGameState(undefined, undefined, 'duelist');
+  const upgradedState = {
+    ...baseState,
+    equippedGear: {
+      weapon: 'Рунный клинок',
+      armor: 'Кожаный доспех',
+      shield: 'Щит предков',
+      hasBackpack: true,
+      hasFlask: true,
+    },
+    inventory: [{ id: 'scroll-1', name: 'Свиток Молнии', description: 'Магия' }],
+  };
+  const promptParams = buildTurnPromptFromState(upgradedState, {
+    chosenActionText: 'Войти в лавку алхимика',
+    targetParagraph: 45,
+  });
+  const promptText = buildTurnPrompt(promptParams);
+  assert.ok(promptText.includes('Экипировка и выкладка: Оружие: Рунный клинок; Защита: Кожаный доспех + Щит предков'));
+  assert.ok(promptText.includes('Рюкзак (находки и боевые свитки): Свиток Молнии'));
+
+  const unarmedPrompt = buildTurnPrompt({
+    ...promptParams,
+    playerState: {
+      ...promptParams.playerState,
+      equippedGear: {
+        weapon: null,
+        armor: null,
+        shield: null,
+        hasBackpack: true,
+        hasFlask: false,
+      },
+      inventory: [],
+    },
+  });
+  assert.ok(unarmedPrompt.includes('Безоружен'));
+  assert.ok(unarmedPrompt.includes('Без брони'));
+  assert.ok(unarmedPrompt.includes('нет особых находок'));
+
+  // 2. normalizeGeneratedParagraph нормализует requiredGold / consumedGold (выравнивая requiredGold >= consumedGold)
+  // и дописывает бесплатный открытый выбор, если все сгенерированные варианты требуют золото
+  const allPaidParagraph = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 144,
+      text: 'Подземный торговец раскладывает на ящике пузырьки и свитки.',
+      stateChanges: {
+        staminaDelta: 0,
+        luckDelta: 0,
+        goldDelta: 0,
+        itemsAdded: [],
+        itemsRemoved: [],
+      },
+      choices: [
+        {
+          id: 'c-buy-1',
+          targetParagraph: 151,
+          label: 'Купить эликсир',
+          type: 'normal',
+          requiredGold: 2,
+          consumedGold: 5, // requiredGold должен подняться минимум до 5
+        },
+        {
+          id: 'c-buy-2',
+          targetParagraph: 152,
+          label: 'Дать взятку шепотом',
+          type: 'normal',
+          consumedGold: 3, // requiredGold не передан -> выводится из consumedGold (3)
+          hiddenWhenLocked: true, // при наличии requiredGold разрешено скрывать при нехватке
+        },
+        {
+          id: 'c-bad-zero',
+          targetParagraph: 153,
+          label: 'Купить за ноль монет',
+          type: 'normal',
+          requiredGold: 0, // обнулённый мусор отбрасывается
+          consumedGold: -2,
+        },
+      ],
+      isVictory: false,
+    },
+    { visitedCount: 16 },
+  );
+
+  assert.equal(allPaidParagraph.choices[0]?.requiredGold, 5);
+  assert.equal(allPaidParagraph.choices[0]?.consumedGold, 5);
+  assert.equal(allPaidParagraph.choices[1]?.requiredGold, 3);
+  assert.equal(allPaidParagraph.choices[1]?.consumedGold, 3);
+  assert.equal(allPaidParagraph.choices[1]?.hiddenWhenLocked, true);
+  assert.equal(allPaidParagraph.choices[2]?.requiredGold, undefined);
+  assert.equal(allPaidParagraph.choices[2]?.consumedGold, undefined);
+
+  // Если убрать c-bad-zero (оставив 100% платные выборы), нормализатор обязан дописать бесплатный вариант
+  const strictAllPaid = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 146,
+      text: 'Паромщик требует плату за переправу.',
+      stateChanges: {
+        staminaDelta: 0,
+        luckDelta: 0,
+        goldDelta: 0,
+        itemsAdded: [],
+        itemsRemoved: [],
+      },
+      choices: [
+        {
+          id: 'c-ferry-pay',
+          targetParagraph: 161,
+          label: 'Заплатить паромщику 4 монеты',
+          type: 'normal',
+          requiredGold: 4,
+          consumedGold: 4,
+        },
+      ],
+      isVictory: false,
+    },
+    { visitedCount: 18 },
+  );
+
+  const freeChoices = strictAllPaid.choices.filter(
+    (c) =>
+      !(typeof c.requiredGold === 'number' && c.requiredGold > 0) &&
+      !c.hiddenWhenLocked &&
+      c.type !== 'item_required' &&
+      c.type !== 'clue_required',
+  );
+  assert.equal(freeChoices.length, 1);
+  assert.equal(freeChoices[0]?.type, 'normal');
+});
+
+test('Хроника и якоря в AI-промпте: запрет worldAnchorsAdded на § 1–2 и динамическое число якорей (3–6)', () => {
+  const baseState = createInitialGameState(undefined, undefined, 'mage_apprentice');
+  const startPromptParams = buildTurnPromptFromState(baseState, {
+    chosenActionText: 'Открыть первую страницу',
+    targetParagraph: 1,
+  });
+  const startPromptText = buildTurnPrompt(startPromptParams);
+
+  assert.ok(startPromptText.includes('на § 1–2 оставь worldAnchorsAdded пустым'));
+  assert.ok(startPromptText.includes('Сквозные якоря мира (открыто: 0)'));
+  assert.ok(!startPromptText.includes('/3)'));
+});
+
+test('Улики и роли летописи в AI-промпте: лимит 12, предупреждение при >=10 и нормализация enemy.weaknessClue', () => {
+  assert.ok(GAMEBOOK_SYSTEM_PROMPT.includes('СТРОГОЕ РАЗДЕЛЕНИЕ РОЛЕЙ'));
+  assert.ok(GAMEBOOK_SYSTEM_PROMPT.includes('12 из 12 улик'));
+  assert.ok(GAMEBOOK_SYSTEM_PROMPT.includes('enemy.weaknessClue'));
+
+  const baseState = createInitialGameState(undefined, undefined, 'duelist');
+  const nearCapState = {
+    ...baseState,
+    clues: Array.from({ length: 10 }, (_, idx) => `Улика ${idx + 1}`),
+  };
+  const promptParams = buildTurnPromptFromState(nearCapState, {
+    chosenActionText: 'Войти в зал',
+    targetParagraph: 42,
+  });
+  const promptText = buildTurnPrompt(promptParams);
+  assert.ok(promptText.includes('Улики и кодовые слова (10/12)'));
+  assert.ok(promptText.includes('слоты улик почти заполнены'));
+
+  const normalizedBoss = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 77,
+      text: 'Из тьмы выходит древний страж врат.',
+      illustrationPrompt: 'Ancient iron guardian blocking a castle archway',
+      isMajorEvent: true,
+      enemy: {
+        name: 'Железный Страж Врат',
+        skill: 9,
+        stamina: 12,
+        trait: 'armored',
+        weaknessClue: '  Шифр Вороньей Башни  ',
+      },
+      stateChanges: {
+        staminaDelta: 0,
+        luckDelta: 0,
+        goldDelta: 0,
+        itemsAdded: [],
+        itemsRemoved: [],
+      },
+      choices: [
+        {
+          id: 'c1',
+          targetParagraph: 88,
+          label: 'Пройти за врата',
+          type: 'combat',
+        },
+      ],
+      isVictory: false,
+    },
+    { visitedCount: 20, narrativeMode: 'ACTION_ALLOWED', paragraphsSinceLastCombat: 3 },
+  );
+  assert.equal(normalizedBoss.enemy?.weaknessClue, 'Шифр Вороньей Башни');
+});
+
+

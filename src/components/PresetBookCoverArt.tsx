@@ -1,10 +1,10 @@
 /**
- * Реалистичные вертикальные книжные обложки (3:4, без лишних внутренних рамок и текста)
- * для 3 предустановленных книг-игр и пользовательской летописи в высококонтрастном
- * чёрно-белом режиме E-Ink (grayscale contrast-125, Задача T079).
+ * Книжные обложки 3:4 в высококонтрастном монохромном E-Ink исполнении (Задача T178).
  */
 
 import { useEffect, useState } from 'react';
+import { getOfflineBookById } from '../data/offlineBooks/registry';
+import type { QuestPassport } from '../types/game';
 
 interface PresetBookCoverArtProps {
   readonly questId: string;
@@ -18,8 +18,6 @@ export interface PresetCoverDescriptor {
   readonly testId: string;
   readonly imagePath: string;
   readonly handsImagePath: string;
-  readonly fallbackBg: string;
-  readonly accentColor: string;
 }
 
 export const PRESET_COVER_MAP: Readonly<Record<string, PresetCoverDescriptor>> = {
@@ -27,77 +25,82 @@ export const PRESET_COVER_MAP: Readonly<Record<string, PresetCoverDescriptor>> =
     testId: 'preset-cover-black-fortress',
     imagePath: '/covers/black-fortress.jpg',
     handsImagePath: '/covers/black-fortress-hands.jpg',
-    fallbackBg: '#FFFFFF',
-    accentColor: '#000000',
+  },
+  'black-fortress-offline': {
+    testId: 'preset-cover-black-fortress',
+    imagePath: '/covers/black-fortress.jpg',
+    handsImagePath: '/covers/black-fortress-hands.jpg',
   },
   'forgotten-sorcerer': {
     testId: 'preset-cover-forgotten-sorcerer',
     imagePath: '/covers/forgotten-mage.jpg',
     handsImagePath: '/covers/forgotten-mage-hands.jpg',
-    fallbackBg: '#FFFFFF',
-    accentColor: '#000000',
+  },
+  'forgotten-mage-offline': {
+    testId: 'preset-cover-forgotten-sorcerer',
+    imagePath: '/covers/forgotten-mage.jpg',
+    handsImagePath: '/covers/forgotten-mage-hands.jpg',
   },
   'forgotten-mage': {
     testId: 'preset-cover-forgotten-sorcerer',
     imagePath: '/covers/forgotten-mage.jpg',
     handsImagePath: '/covers/forgotten-mage-hands.jpg',
-    fallbackBg: '#FFFFFF',
-    accentColor: '#000000',
   },
   'forgotten-mage-labyrinth': {
     testId: 'preset-cover-forgotten-sorcerer',
     imagePath: '/covers/forgotten-mage.jpg',
     handsImagePath: '/covers/forgotten-mage-hands.jpg',
-    fallbackBg: '#FFFFFF',
-    accentColor: '#000000',
   },
   'swamp-curse': {
     testId: 'preset-cover-swamp-curse',
     imagePath: '/covers/swamp-road.jpg',
     handsImagePath: '/covers/swamp-road-hands.jpg',
-    fallbackBg: '#FFFFFF',
-    accentColor: '#000000',
   },
   'swamp-road': {
     testId: 'preset-cover-swamp-curse',
     imagePath: '/covers/swamp-road.jpg',
     handsImagePath: '/covers/swamp-road-hands.jpg',
-    fallbackBg: '#FFFFFF',
-    accentColor: '#000000',
   },
   'swamp-road-curse': {
     testId: 'preset-cover-swamp-curse',
     imagePath: '/covers/swamp-road.jpg',
     handsImagePath: '/covers/swamp-road-hands.jpg',
-    fallbackBg: '#FFFFFF',
-    accentColor: '#000000',
+  },
+  'swamp-road-offline': {
+    testId: 'preset-cover-swamp-curse',
+    imagePath: '/covers/swamp-road.jpg',
+    handsImagePath: '/covers/swamp-road-hands.jpg',
+  },
+  'iron-tide': {
+    testId: 'preset-cover-iron-tide',
+    imagePath: '/covers/iron-tide.jpg',
+    handsImagePath: '/covers/iron-tide-hands.jpg',
+  },
+  'iron-tide-offline': {
+    testId: 'preset-cover-iron-tide',
+    imagePath: '/covers/iron-tide.jpg',
+    handsImagePath: '/covers/iron-tide-hands.jpg',
+  },
+  'iron-tide-archipelago': {
+    testId: 'preset-cover-iron-tide',
+    imagePath: '/covers/iron-tide.jpg',
+    handsImagePath: '/covers/iron-tide-hands.jpg',
   },
 };
 
 export const CUSTOM_BOOK_HANDS_IMAGE_PATH = '/covers/custom-book-hands.jpg';
 export const CUSTOM_DEFAULT_COVER_IMAGE_PATH = '/covers/custom-default-cover.jpg';
 
-/**
- * Возвращает путь к живописной сцене осмотра книги от первого лица («Книга в руках»)
- * для заданного идентификатора квеста.
- */
-export function resolveBookInHandsImagePath(questId: string): string {
-  const normalizedId = questId.trim().toLowerCase();
-  return PRESET_COVER_MAP[normalizedId]?.handsImagePath ?? CUSTOM_BOOK_HANDS_IMAGE_PATH;
-}
-
-/**
- * Возвращает путь к контрастной обложке-гравюре книги для показа на чистом белом листе `#FFFFFF`.
- */
-export function resolveBookCoverImagePath(
+export function resolveBookInHandsImagePath(
   questId: string,
-  coverImageUrl?: string,
+  quest?: Pick<QuestPassport, 'id' | 'offlineBookId'>,
 ): string {
-  if (coverImageUrl && coverImageUrl.trim().length > 0) {
-    return coverImageUrl;
+  const offlineBook = getOfflineBookById(quest?.offlineBookId ?? questId);
+  if (offlineBook?.handsCoverImage) {
+    return offlineBook.handsCoverImage;
   }
   const normalizedId = questId.trim().toLowerCase();
-  return PRESET_COVER_MAP[normalizedId]?.imagePath ?? CUSTOM_DEFAULT_COVER_IMAGE_PATH;
+  return PRESET_COVER_MAP[normalizedId]?.handsImagePath ?? CUSTOM_BOOK_HANDS_IMAGE_PATH;
 }
 
 export function PresetBookCoverArt({
@@ -110,7 +113,8 @@ export function PresetBookCoverArt({
   const normalizedId = questId.trim().toLowerCase();
   const presetDescriptor = PRESET_COVER_MAP[normalizedId];
 
-  const resolvedImageUrl = resolveBookCoverImagePath(questId, coverImageUrl);
+  const resolvedImageUrl =
+    coverImageUrl || presetDescriptor?.imagePath || CUSTOM_DEFAULT_COVER_IMAGE_PATH;
   const [imageLoadFailed, setImageLoadFailed] = useState<boolean>(false);
 
   useEffect(() => {
@@ -119,6 +123,10 @@ export function PresetBookCoverArt({
 
   const containerTestId = presetDescriptor?.testId ?? 'preset-cover-custom';
   const showRasterImage = Boolean(resolvedImageUrl) && !imageLoadFailed;
+  const isAlreadyQuantized = resolvedImageUrl.startsWith('data:image/');
+  const imageFilterClass = isAlreadyQuantized
+    ? 'grayscale'
+    : 'grayscale brightness-[1.24] contrast-[1.02]';
 
   return (
     <div
@@ -129,43 +137,41 @@ export function PresetBookCoverArt({
         <img
           src={resolvedImageUrl}
           alt={`Обложка книги «${title}»`}
-          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setImageLoadFailed(true)}
           data-testid="book-cover-image"
-          className="w-full h-full object-cover object-center block grayscale contrast-[1.45] brightness-[1.15]"
+          className={`w-full h-full object-cover object-center block ${imageFilterClass}`}
         />
       ) : (
-        /* Резервный стилизованный штриховой гравюрный фон E-Ink (#FFFFFF / #000000) */
         <svg
           viewBox="0 0 300 400"
-          className="w-full h-full block"
+          className="w-full h-full block bg-[#FFFFFF]"
           preserveAspectRatio="xMidYMid slice"
           role="img"
           aria-label={`Гравюрная обложка книги «${title}»`}
         >
           <defs>
             <pattern
-              id={`engraving-hatch-${normalizedId}`}
+              id={`eink-hatch-${normalizedId}`}
               width="8"
               height="8"
               patternUnits="userSpaceOnUse"
-              patternTransform="rotate(35)"
+              patternTransform="rotate(45)"
             >
-              <line x1="0" y1="0" x2="0" y2="8" stroke="#000000" strokeWidth="1" />
+              <line x1="0" y1="0" x2="0" y2="8" stroke="#D9D9D9" strokeWidth="1" />
             </pattern>
           </defs>
           <rect width="300" height="400" fill="#FFFFFF" />
-          <rect width="300" height="400" fill={`url(#engraving-hatch-${normalizedId})`} />
-          <rect x="24" y="24" width="252" height="352" fill="#FFFFFF" stroke="#000000" strokeWidth="4" />
+          <rect width="300" height="400" fill={`url(#eink-hatch-${normalizedId})`} />
+          <rect x="16" y="16" width="268" height="368" fill="none" stroke="#000000" strokeWidth="3" />
           <path
             d="M90 310 L90 165 C90 95 210 95 210 165 L210 310 Z"
             fill="#FFFFFF"
             stroke="#000000"
             strokeWidth="3"
           />
-          <line x1="110" y1="275" x2="190" y2="145" stroke="#000000" strokeWidth="3" />
-          <line x1="190" y1="275" x2="110" y2="145" stroke="#000000" strokeWidth="3" />
+          <line x1="110" y1="275" x2="190" y2="145" stroke="#000000" strokeWidth="3.2" />
+          <line x1="190" y1="275" x2="110" y2="145" stroke="#000000" strokeWidth="3.2" />
           <rect
             x="132"
             y="192"
@@ -174,11 +180,11 @@ export function PresetBookCoverArt({
             rx="4"
             fill="#FFFFFF"
             stroke="#000000"
-            strokeWidth="3"
+            strokeWidth="2.5"
           />
-          <circle cx="141" cy="201" r="3" fill="#000000" />
-          <circle cx="150" cy="210" r="3" fill="#000000" />
-          <circle cx="159" cy="219" r="3" fill="#000000" />
+          <circle cx="141" cy="201" r="2.8" fill="#000000" />
+          <circle cx="150" cy="210" r="2.8" fill="#000000" />
+          <circle cx="159" cy="219" r="2.8" fill="#000000" />
         </svg>
       )}
 

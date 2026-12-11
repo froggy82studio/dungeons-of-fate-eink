@@ -1,430 +1,388 @@
 /**
- * Глобальный контроллер 3 физических кнопок, сенсорного масштабирования (Pinch-to-Zoom)
- * и боковых зон листания для электронной книги ONYX BOOX Darwin X (Задачи T080, T083, Спецификация 007 § 4):
- *
- * 1. Правая боковая физическая кнопка («Вперёд» — коды `PageDown` / `ArrowDown` / `VolumeDown`):
- *    - мгновенно без плавной прокрутки (`behavior: 'instant'`) пролистывает длинный текст параграфа
- *      или «Листа схватки» вниз на 80% высоты экрана;
- *    - если текст уже докручен до конца — фокусирует и подсвечивает первый доступный вариант перехода (`choices[0]`).
- * 2. Левая боковая физическая кнопка («Назад» — коды `PageUp` / `ArrowUp` / `VolumeUp`):
- *    - мгновенно пролистывает страницу вверх на 80% высоты экрана (`behavior: 'instant'`).
- * 3. Нижняя центральная физическая кнопка под экраном («Назад / Возврат» — событие `popstate` / аппаратная кнопка `Back` Android):
- *    - если открыто модальное окно («Лист приключенца», «Книга в руках», «Закладки»), закрывает его
- *      и возвращает к тексту параграфа без выхода из приложения (через управление `window.history.pushState`).
- * 4. Multi-touch Pinch-to-Zoom и индикатор `Аа`:
- *    - переключение размера шрифта текста параграфа (16 → 18 → 20 → 22 → 24 px) с сохранением в `localStorage` (`eink_font_size`).
+ * Аппаратное управление E-Ink ридером, стек кнопки «Назад» и масштабирование кегля (Задача T171).
  */
 
 import type { KeyValueStorage } from '../types/game';
 
-export const FORWARD_HARDWARE_KEY_NAMES: readonly string[] = [
-  'PageDown',
-  'ArrowDown',
-  'VolumeDown',
-  'AudioVolumeDown',
-];
-
-export const BACKWARD_HARDWARE_KEY_NAMES: readonly string[] = [
-  'PageUp',
-  'ArrowUp',
-  'VolumeUp',
-  'AudioVolumeUp',
-];
-
-export const BACK_RETURN_HARDWARE_KEY_NAMES: readonly string[] = [
-  'Escape',
-  'GoBack',
-  'BrowserBack',
-];
-
-export const EINK_HARDWARE_HINT_TEXT =
-  'Боковые кнопки и края экрана: листание • Нижняя кнопка: назад';
-
-export const EINK_FONT_SIZES = [16, 18, 20, 22, 24] as const;
-export type EinkFontSize = (typeof EINK_FONT_SIZES)[number];
-export const DEFAULT_EINK_FONT_SIZE: EinkFontSize = 20;
 export const EINK_FONT_SIZE_STORAGE_KEY = 'eink_font_size';
+export const EINK_ALLOWED_FONT_SIZES = [16, 18, 20, 22, 24] as const;
+export const DEFAULT_EINK_FONT_SIZE = 20;
+export const EINK_PINCH_THRESHOLD_PX = 28;
 
-function getBrowserStorage(storage?: KeyValueStorage): KeyValueStorage | null {
-  if (storage) return storage;
-  if (typeof window !== 'undefined' && window.localStorage) {
-    return window.localStorage;
+export const EINK_HARDWARE_FOCUSED_ATTR = 'data-eink-hardware-focused';
+export const EINK_CHOICE_AVAILABLE_ATTR = 'data-eink-choice-available';
+export const EINK_SCROLL_CONTAINER_ATTR = 'data-eink-scroll-container';
+
+const memoryFontStorage = new Map<string, string>();
+let openModalStack: string[] = [];
+
+function resolveFontStorage(customStorage?: KeyValueStorage): KeyValueStorage {
+  if (customStorage) {
+    return customStorage;
   }
-  return null;
+  try {
+    if (
+      typeof globalThis !== 'undefined' &&
+      'localStorage' in globalThis &&
+      globalThis.localStorage
+    ) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    // Игнорируем приватный режим
+  }
+  return {
+    getItem: (key) => memoryFontStorage.get(key) ?? null,
+    setItem: (key, value) => {
+      memoryFontStorage.set(key, value);
+    },
+    removeItem: (key) => {
+      memoryFontStorage.delete(key);
+    },
+  };
 }
 
 /**
- * Приводит произвольное значение размера шрифта к ближайшему допустимому шагу шкалы E-Ink (16..24 px).
+ * Приводит произвольное число к ближайшему допустимому размеру шрифта [16, 18, 20, 22, 24].
  */
-export function normalizeEinkFontSize(value: unknown): EinkFontSize {
-  const numeric = typeof value === 'string' ? Number(value) : value;
-  if (typeof numeric !== 'number' || !Number.isFinite(numeric)) {
+export function normalizeEinkFontSize(value: unknown): number {
+  const numeric = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(numeric)) {
     return DEFAULT_EINK_FONT_SIZE;
   }
-  let closest: EinkFontSize = DEFAULT_EINK_FONT_SIZE;
-  let minDiff = Number.POSITIVE_INFINITY;
-  for (const candidate of EINK_FONT_SIZES) {
-    const diff = Math.abs(candidate - numeric);
-    if (diff < minDiff) {
-      minDiff = diff;
+  let closest: number = EINK_ALLOWED_FONT_SIZES[0];
+  let bestDiff = Math.abs(numeric - closest);
+  for (const candidate of EINK_ALLOWED_FONT_SIZES) {
+    const diff = Math.abs(numeric - candidate);
+    if (diff < bestDiff) {
+      bestDiff = diff;
       closest = candidate;
     }
   }
   return closest;
 }
 
-/**
- * Загружает сохранённый размер шрифта чтения из `localStorage` (`eink_font_size`).
- */
-export function loadEinkFontSize(storage?: KeyValueStorage): EinkFontSize {
-  const store = getBrowserStorage(storage);
-  if (!store) return DEFAULT_EINK_FONT_SIZE;
-  try {
-    const raw = store.getItem(EINK_FONT_SIZE_STORAGE_KEY);
-    if (!raw) return DEFAULT_EINK_FONT_SIZE;
-    return normalizeEinkFontSize(raw);
-  } catch {
-    return DEFAULT_EINK_FONT_SIZE;
-  }
+export function loadEinkFontSize(storage?: KeyValueStorage): number {
+  const store = resolveFontStorage(storage);
+  const raw = store.getItem(EINK_FONT_SIZE_STORAGE_KEY);
+  if (!raw) return DEFAULT_EINK_FONT_SIZE;
+  return normalizeEinkFontSize(Number(raw));
 }
 
-/**
- * Сохраняет выбранный размер шрифта чтения в `localStorage` (`eink_font_size`).
- */
 export function saveEinkFontSize(
   size: number,
   storage?: KeyValueStorage,
-): EinkFontSize {
+): number {
   const normalized = normalizeEinkFontSize(size);
-  const store = getBrowserStorage(storage);
-  if (store) {
-    try {
-      store.setItem(EINK_FONT_SIZE_STORAGE_KEY, String(normalized));
-    } catch {
-      // Игнорируем недоступность localStorage
-    }
-  }
+  const store = resolveFontStorage(storage);
+  store.setItem(EINK_FONT_SIZE_STORAGE_KEY, String(normalized));
   return normalized;
 }
 
 /**
- * Вычисляет следующий размер шрифта по шкале 16 → 18 → 20 → 22 → 24 px:
- * - `cycle`: циклически переключает размер по нажатию индикатора `Аа`;
- * - `increase` / `decrease`: ступенчатое увеличение или уменьшение при жесте щипка (Pinch-to-Zoom).
+ * Циклическое переключение кегля для кнопки «Аа» в HUD: 16 -> 18 -> 20 -> 22 -> 24 -> 16.
  */
-export function stepEinkFontSize(
-  currentSize: number,
-  direction: 'increase' | 'decrease' | 'cycle',
-): EinkFontSize {
+export function cycleEinkFontSize(currentSize: number): number {
   const normalized = normalizeEinkFontSize(currentSize);
-  const currentIndex = EINK_FONT_SIZES.indexOf(normalized);
-
-  if (direction === 'cycle') {
-    const nextIndex = (currentIndex + 1) % EINK_FONT_SIZES.length;
-    return EINK_FONT_SIZES[nextIndex];
-  }
-
-  if (direction === 'increase') {
-    const nextIndex = Math.min(EINK_FONT_SIZES.length - 1, currentIndex + 1);
-    return EINK_FONT_SIZES[nextIndex];
-  }
-
-  const nextIndex = Math.max(0, currentIndex - 1);
-  return EINK_FONT_SIZES[nextIndex];
+  const idx = EINK_ALLOWED_FONT_SIZES.indexOf(
+    normalized as (typeof EINK_ALLOWED_FONT_SIZES)[number],
+  );
+  const nextIdx = (idx + 1) % EINK_ALLOWED_FONT_SIZES.length;
+  return EINK_ALLOWED_FONT_SIZES[nextIdx];
 }
 
 /**
- * Определяет направление жеста Pinch-to-Zoom двумя пальцами по изменению расстояния между точками касания.
+ * Ступенчатое изменение кегля без зацикливания (для Pinch-to-Zoom).
  */
-export function evaluatePinchFontZoom(
-  initialDistancePx: number,
-  currentDistancePx: number,
-  thresholdPx: number = 28,
-): 'increase' | 'decrease' | null {
-  if (
-    !Number.isFinite(initialDistancePx) ||
-    !Number.isFinite(currentDistancePx) ||
-    initialDistancePx <= 0 ||
-    currentDistancePx <= 0
-  ) {
-    return null;
-  }
-  const delta = currentDistancePx - initialDistancePx;
-  if (delta >= thresholdPx) {
-    return 'increase';
-  }
-  if (delta <= -thresholdPx) {
-    return 'decrease';
-  }
-  return null;
+export function stepEinkFontSize(currentSize: number, delta: -1 | 1): number {
+  const normalized = normalizeEinkFontSize(currentSize);
+  const idx = EINK_ALLOWED_FONT_SIZES.indexOf(
+    normalized as (typeof EINK_ALLOWED_FONT_SIZES)[number],
+  );
+  const nextIdx = Math.min(
+    EINK_ALLOWED_FONT_SIZES.length - 1,
+    Math.max(0, idx + delta),
+  );
+  return EINK_ALLOWED_FONT_SIZES[nextIdx];
 }
 
-/**
- * Проверяет, соответствует ли нажатая клавиша правой боковой физической кнопке «Вперёд» ONYX BOOX Darwin X.
- */
-export function isForwardPageKey(key: string, code?: string): boolean {
+export function isEinkEditableTarget(target: unknown): boolean {
+  if (!target || typeof target !== 'object') {
+    return false;
+  }
+  const el = target as {
+    tagName?: unknown;
+    isContentEditable?: unknown;
+  };
+  if (el.isContentEditable === true) {
+    return true;
+  }
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+export function isEinkForwardKey(key: string): boolean {
   return (
-    FORWARD_HARDWARE_KEY_NAMES.includes(key) ||
-    (typeof code === 'string' && FORWARD_HARDWARE_KEY_NAMES.includes(code))
+    key === 'PageDown' ||
+    key === 'ArrowDown' ||
+    key === 'VolumeDown' ||
+    key === 'AudioVolumeDown'
   );
 }
 
-/**
- * Проверяет, соответствует ли нажатая клавиша левой боковой физической кнопке «Назад» ONYX BOOX Darwin X.
- */
-export function isBackwardPageKey(key: string, code?: string): boolean {
+export function isEinkBackwardKey(key: string): boolean {
   return (
-    BACKWARD_HARDWARE_KEY_NAMES.includes(key) ||
-    (typeof code === 'string' && BACKWARD_HARDWARE_KEY_NAMES.includes(code))
+    key === 'PageUp' ||
+    key === 'ArrowUp' ||
+    key === 'VolumeUp' ||
+    key === 'AudioVolumeUp'
   );
 }
 
-/**
- * Проверяет, соответствует ли нажатая клавиша нижней центральной физической кнопке «Возврат / Back».
- */
-export function isHardwareBackKey(key: string, code?: string): boolean {
-  return (
-    BACK_RETURN_HARDWARE_KEY_NAMES.includes(key) ||
-    (typeof code === 'string' && BACK_RETURN_HARDWARE_KEY_NAMES.includes(code))
-  );
+export function isEinkBackKey(key: string): boolean {
+  return key === 'Escape' || key === 'GoBack' || key === 'BrowserBack';
 }
 
-/**
- * Вычисляет шаг мгновенного пролистывания страницы (80% от высоты видимой области экрана E-Ink).
- */
-export function calculatePageScrollStep(viewportHeight: number): number {
+export function isEinkConfirmKey(key: string): boolean {
+  return key === 'Enter' || key === ' ';
+}
+
+export function computeEinkScrollStepPx(viewportHeight: number): number {
   if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) {
-    return 480;
+    return 80;
   }
   return Math.max(80, Math.round(viewportHeight * 0.8));
 }
 
-/**
- * Определяет, докручен ли скролл-контейнер или окно страницы до самого низа (с допуском `thresholdPx`).
- */
-export function isScrolledToBottom(
-  scrollTop: number,
-  viewportHeight: number,
-  scrollHeight: number,
-  thresholdPx: number = 12,
-): boolean {
-  if (
-    !Number.isFinite(scrollTop) ||
-    !Number.isFinite(viewportHeight) ||
-    !Number.isFinite(scrollHeight)
-  ) {
-    return true;
-  }
-  return scrollTop + viewportHeight >= scrollHeight - Math.max(0, thresholdPx);
-}
-
-/**
- * Проверяет, находится ли фокус в текстовом поле ввода, где перехват клавиш стрелок нежелателен.
- */
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!target || typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) {
-    return false;
-  }
-  const tagName = target.tagName.toUpperCase();
-  if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') {
-    return true;
-  }
-  return target.isContentEditable;
-}
-
-/**
- * Ищет первый доступный вариант перехода (`choices[0]`) на странице параграфа,
- * фокусирует его и помечает атрибутом `data-eink-hardware-focused="true"` для высококонтрастной подсветки.
- */
-export function focusFirstAvailableChoice(root: ParentNode = document): HTMLElement | null {
-  const candidates = root.querySelectorAll<HTMLButtonElement>(
-    'button[data-eink-choice-available="true"]:not(:disabled), button[data-testid^="paragraph-choice-"]:not(:disabled)',
+export function isScrolledToBottom(metrics: {
+  readonly scrollTop: number;
+  readonly clientHeight: number;
+  readonly scrollHeight: number;
+  readonly tolerancePx?: number;
+}): boolean {
+  const tolerance = metrics.tolerancePx ?? 12;
+  return (
+    metrics.scrollTop + metrics.clientHeight >= metrics.scrollHeight - tolerance
   );
-
-  const firstChoice = candidates[0] ?? null;
-  if (!firstChoice) {
-    return null;
-  }
-
-  root
-    .querySelectorAll<HTMLElement>('[data-eink-hardware-focused="true"]')
-    .forEach((el) => {
-      if (el !== firstChoice) {
-        el.removeAttribute('data-eink-hardware-focused');
-      }
-    });
-
-  firstChoice.setAttribute('data-eink-hardware-focused', 'true');
-  firstChoice.focus({ preventScroll: false });
-  return firstChoice;
 }
 
 /**
- * Выполняет мгновенный шаг прокрутки (`behavior: 'instant'`) вверх или вниз на 80% высоты контейнера/экрана.
- * При движении вперёд (`direction === 'forward'`), если страница уже докручена до конца и не открыто модальное окно,
- * переводит фокус и подсветку на первый доступный вариант перехода (`choices[0]`).
+ * Снимает атрибут аппаратного фокуса со всех элементов в документе или переданном корне.
+ */
+export function clearEinkHardwareFocus(root?: ParentNode | null): void {
+  const targetRoot =
+    root ?? (typeof document !== 'undefined' ? document : null);
+  if (!targetRoot) return;
+  const focused = targetRoot.querySelectorAll(
+    `[${EINK_HARDWARE_FOCUSED_ATTR}="true"]`,
+  );
+  focused.forEach((node) => {
+    node.removeAttribute(EINK_HARDWARE_FOCUSED_ATTR);
+  });
+}
+
+/**
+ * Мгновенно сбрасывает прокрутку окна и всех [data-eink-scroll-container="true"] вверх
+ * и очищает аппаратный фокус.
+ */
+export function resetEinkScrollToTop(root?: ParentNode | null): void {
+  clearEinkHardwareFocus(root);
+  if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }
+  const targetRoot =
+    root ?? (typeof document !== 'undefined' ? document : null);
+  if (!targetRoot) return;
+  const containers = targetRoot.querySelectorAll(
+    `[${EINK_SCROLL_CONTAINER_ATTR}="true"]`,
+  );
+  containers.forEach((node) => {
+    if ('scrollTop' in node && typeof (node as HTMLElement).scrollTop === 'number') {
+      (node as HTMLElement).scrollTop = 0;
+    }
+  });
+}
+
+export function getAvailableEinkChoiceElements(
+  root?: ParentNode | null,
+): HTMLElement[] {
+  const targetRoot =
+    root ?? (typeof document !== 'undefined' ? document : null);
+  if (!targetRoot) return [];
+  return Array.from(
+    targetRoot.querySelectorAll<HTMLElement>(
+      `[${EINK_CHOICE_AVAILABLE_ATTR}="true"]:not([disabled])`,
+    ),
+  );
+}
+
+export function findActiveEinkScrollContainer(
+  root?: ParentNode | null,
+): HTMLElement | null {
+  const targetRoot =
+    root ?? (typeof document !== 'undefined' ? document : null);
+  if (!targetRoot) return null;
+
+  const candidates = Array.from(
+    targetRoot.querySelectorAll<HTMLElement>(
+      `[${EINK_SCROLL_CONTAINER_ATTR}="true"]`,
+    ),
+  );
+  for (const el of candidates) {
+    if (el.scrollHeight > el.clientHeight + 2) {
+      return el;
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    return (
+      (document.scrollingElement as HTMLElement | null) ??
+      document.documentElement
+    );
+  }
+  return null;
+}
+
+export interface EinkPageStepResult {
+  readonly action: 'scrolled' | 'focused_choice' | 'noop';
+  readonly focusedIndex: number | null;
+}
+
+/**
+ * Выполняет мгновенный шаг листания на 80% экрана или переводит/перемещает
+ * аппаратный фокус на доступные кнопки выбора в конце страницы.
  */
 export function performEinkPageStep(
   direction: 'forward' | 'backward',
   options?: {
-    hasOpenModal?: boolean;
+    readonly root?: ParentNode | null;
+    readonly hasOpenModal?: boolean;
   },
-): {
-  readonly action: 'scrolled' | 'focused_choice' | 'noop';
-  readonly stepPx: number;
-} {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return { action: 'noop', stepPx: 0 };
-  }
-
-  const modalContainer = document.querySelector<HTMLElement>(
-    '[data-eink-scrollable-modal="true"]',
+): EinkPageStepResult {
+  const root =
+    options?.root ?? (typeof document !== 'undefined' ? document : null);
+  const container = findActiveEinkScrollContainer(root);
+  const viewportHeight =
+    container && container.clientHeight > 0
+      ? container.clientHeight
+      : typeof window !== 'undefined'
+        ? window.innerHeight
+        : 724;
+  const stepPx = computeEinkScrollStepPx(viewportHeight);
+  const choices = options?.hasOpenModal
+    ? []
+    : getAvailableEinkChoiceElements(root);
+  const currentFocusedIndex = choices.findIndex(
+    (el) => el.getAttribute(EINK_HARDWARE_FOCUSED_ATTR) === 'true',
   );
-  const customScrollContainer =
-    modalContainer ??
-    document.querySelector<HTMLElement>('[data-eink-scroll-container="true"]');
-
-  if (
-    customScrollContainer &&
-    customScrollContainer.scrollHeight > customScrollContainer.clientHeight + 4
-  ) {
-    const viewportHeight = customScrollContainer.clientHeight || window.innerHeight;
-    const stepPx = calculatePageScrollStep(viewportHeight);
-
-    if (direction === 'forward') {
-      const atBottom = isScrolledToBottom(
-        customScrollContainer.scrollTop,
-        viewportHeight,
-        customScrollContainer.scrollHeight,
-      );
-      if (!atBottom) {
-        customScrollContainer.scrollBy({ top: stepPx, behavior: 'instant' });
-        return { action: 'scrolled', stepPx };
-      }
-      if (!options?.hasOpenModal && !modalContainer) {
-        const focused = focusFirstAvailableChoice(document);
-        if (focused) {
-          return { action: 'focused_choice', stepPx: 0 };
-        }
-      }
-      return { action: 'noop', stepPx: 0 };
-    }
-
-    customScrollContainer.scrollBy({ top: -stepPx, behavior: 'instant' });
-    return { action: 'scrolled', stepPx: -stepPx };
-  }
-
-  const docEl =
-    (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
-  const viewportHeight = window.innerHeight || docEl.clientHeight || 724;
-  const scrollTop = window.scrollY ?? docEl.scrollTop ?? 0;
-  const scrollHeight = Math.max(
-    docEl.scrollHeight || 0,
-    document.body?.scrollHeight || 0,
-    viewportHeight,
-  );
-  const stepPx = calculatePageScrollStep(viewportHeight);
 
   if (direction === 'forward') {
-    const atBottom = isScrolledToBottom(scrollTop, viewportHeight, scrollHeight);
-    if (!atBottom) {
-      window.scrollBy({ top: stepPx, behavior: 'instant' });
-      return { action: 'scrolled', stepPx };
-    }
-    if (!options?.hasOpenModal && !modalContainer) {
-      const focused = focusFirstAvailableChoice(document);
-      if (focused) {
-        return { action: 'focused_choice', stepPx: 0 };
+    if (
+      container &&
+      !isScrolledToBottom({
+        scrollTop: container.scrollTop,
+        clientHeight: container.clientHeight,
+        scrollHeight: container.scrollHeight,
+      })
+    ) {
+      clearEinkHardwareFocus(root);
+      if (typeof container.scrollBy === 'function') {
+        container.scrollBy({
+          top: stepPx,
+          behavior: 'instant' as ScrollBehavior,
+        });
+      } else {
+        container.scrollTop += stepPx;
       }
+      return { action: 'scrolled', focusedIndex: null };
     }
-    return { action: 'noop', stepPx: 0 };
+
+    if (choices.length > 0) {
+      const nextIndex =
+        currentFocusedIndex < 0
+          ? 0
+          : Math.min(choices.length - 1, currentFocusedIndex + 1);
+      clearEinkHardwareFocus(root);
+      const targetBtn = choices[nextIndex];
+      targetBtn.setAttribute(EINK_HARDWARE_FOCUSED_ATTR, 'true');
+      targetBtn.focus({ preventScroll: true });
+      if (typeof targetBtn.scrollIntoView === 'function') {
+        targetBtn.scrollIntoView({ block: 'nearest', behavior: 'instant' as ScrollBehavior });
+      }
+      return { action: 'focused_choice', focusedIndex: nextIndex };
+    }
+
+    return { action: 'noop', focusedIndex: null };
   }
 
-  window.scrollBy({ top: -stepPx, behavior: 'instant' });
-  return { action: 'scrolled', stepPx: -stepPx };
-}
+  // backward
+  if (currentFocusedIndex > 0) {
+    const prevIndex = currentFocusedIndex - 1;
+    clearEinkHardwareFocus(root);
+    const targetBtn = choices[prevIndex];
+    targetBtn.setAttribute(EINK_HARDWARE_FOCUSED_ATTR, 'true');
+    targetBtn.focus({ preventScroll: true });
+    if (typeof targetBtn.scrollIntoView === 'function') {
+      targetBtn.scrollIntoView({ block: 'nearest', behavior: 'instant' as ScrollBehavior });
+    }
+    return { action: 'focused_choice', focusedIndex: prevIndex };
+  }
 
-export interface EinkHardwareControllerOptions {
-  /** Возвращает true, если сейчас открыто любое модальное окно («Лист приключенца», «Книга в руках», «Закладки»). */
-  readonly isAnyModalOpen: () => boolean;
-  /** Закрывает верхнее открытое модальное окно и возвращает читателя к тексту параграфа. */
-  readonly onCloseTopModal: () => void;
+  clearEinkHardwareFocus(root);
+  if (container && container.scrollTop > 0) {
+    if (typeof container.scrollBy === 'function') {
+      container.scrollBy({
+        top: -stepPx,
+        behavior: 'instant' as ScrollBehavior,
+      });
+    } else {
+      container.scrollTop = Math.max(0, container.scrollTop - stepPx);
+    }
+    return { action: 'scrolled', focusedIndex: null };
+  }
+
+  return { action: 'noop', focusedIndex: null };
 }
 
 /**
- * Подключает глобальные слушатели 3 физических кнопок ONYX BOOX Darwin X:
- * - `keydown` для боковых кнопок («Вперёд» / «Назад») и кнопки возврата (`Escape` / `GoBack` / `BrowserBack`);
- * - `popstate` для нижней центральной физической кнопки Android `Back` под экраном.
- */
-export function registerEinkHardwareKeys(
-  options: EinkHardwareControllerOptions,
-): () => void {
-  if (typeof window === 'undefined') {
-    return () => {};
-  }
-
-  const handleKeyDown = (event: KeyboardEvent) => {
-    if (isEditableTarget(event.target)) {
-      if (isHardwareBackKey(event.key, event.code) && options.isAnyModalOpen()) {
-        event.preventDefault();
-        options.onCloseTopModal();
-      }
-      return;
-    }
-
-    if (isForwardPageKey(event.key, event.code)) {
-      event.preventDefault();
-      performEinkPageStep('forward', {
-        hasOpenModal: options.isAnyModalOpen(),
-      });
-      return;
-    }
-
-    if (isBackwardPageKey(event.key, event.code)) {
-      event.preventDefault();
-      performEinkPageStep('backward', {
-        hasOpenModal: options.isAnyModalOpen(),
-      });
-      return;
-    }
-
-    if (isHardwareBackKey(event.key, event.code) && options.isAnyModalOpen()) {
-      event.preventDefault();
-      options.onCloseTopModal();
-    }
-  };
-
-  const handlePopState = () => {
-    if (options.isAnyModalOpen()) {
-      options.onCloseTopModal();
-    }
-  };
-
-  window.addEventListener('keydown', handleKeyDown);
-  window.addEventListener('popstate', handlePopState);
-
-  return () => {
-    window.removeEventListener('keydown', handleKeyDown);
-    window.removeEventListener('popstate', handlePopState);
-  };
-}
-
-/**
- * Добавляет запись в `window.history` при открытии модального окна на ONYX BOOX Darwin X,
- * чтобы нажатие нижней центральной аппаратной кнопки `Back` вызывало `popstate` и закрывало
- * открытый лист («Лист приключенца», «Книга в руках», «Закладки») без выхода из приложения.
+ * Стек модальных окон для корректного закрытия аппаратной кнопкой Back / popstate.
  */
 export function pushEinkModalHistoryState(modalId: string): void {
-  if (typeof window === 'undefined' || !window.history?.pushState) {
-    return;
+  const cleanId = modalId.trim();
+  if (!cleanId) return;
+  if (openModalStack[openModalStack.length - 1] !== cleanId) {
+    openModalStack = [...openModalStack, cleanId];
   }
-  try {
-    const currentState = window.history.state as { einkModalId?: string } | null;
-    if (currentState?.einkModalId === modalId) {
-      return;
+  if (typeof window !== 'undefined' && window.history?.pushState) {
+    try {
+      window.history.pushState({ einkModalId: cleanId }, '');
+    } catch {
+      // Игнорируем ограничения sandbox history
     }
-    window.history.pushState({ einkModalOpen: true, einkModalId: modalId }, '');
-  } catch {
-    // Игнорируем ограничения sandbox/history в тестовых средах
   }
+}
+
+export function popEinkModalHistoryState(modalId?: string): string | null {
+  if (openModalStack.length === 0) return null;
+  if (modalId) {
+    const idx = openModalStack.lastIndexOf(modalId);
+    if (idx === -1) return null;
+    const removed = openModalStack[idx];
+    openModalStack = [
+      ...openModalStack.slice(0, idx),
+      ...openModalStack.slice(idx + 1),
+    ];
+    return removed;
+  }
+  const top = openModalStack[openModalStack.length - 1];
+  openModalStack = openModalStack.slice(0, -1);
+  return top;
+}
+
+export function getOpenEinkModalStack(): readonly string[] {
+  return [...openModalStack];
+}
+
+export function resetEinkModalStackForTests(): void {
+  openModalStack = [];
 }

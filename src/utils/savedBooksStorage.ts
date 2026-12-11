@@ -15,6 +15,7 @@ export interface SavedCustomBook {
   readonly title: string;
   readonly theme: string;
   readonly coverImageUrl: string;
+  readonly coverPrompt?: string;
   readonly createdAt: string;
 }
 
@@ -137,6 +138,7 @@ export function saveCustomBookToShelf(
     readonly title?: string;
     readonly theme: string;
     readonly coverImageUrl: string;
+    readonly coverPrompt?: string;
     readonly createdAt?: string;
   },
   storage?: KeyValueStorage,
@@ -144,6 +146,7 @@ export function saveCustomBookToShelf(
   const cleanTheme = params.theme.trim();
   const cleanTitle = resolveShortBookTitle(params.title, cleanTheme);
   const cleanCoverUrl = params.coverImageUrl.trim();
+  const cleanCoverPrompt = params.coverPrompt?.trim() || undefined;
 
   const existing = loadSavedCustomBooks(storage);
   if (!cleanTheme || !cleanCoverUrl) {
@@ -163,6 +166,11 @@ export function saveCustomBookToShelf(
     title: cleanTitle,
     theme: cleanTheme,
     coverImageUrl: cleanCoverUrl,
+    ...(cleanCoverPrompt
+      ? { coverPrompt: cleanCoverPrompt }
+      : matchingExisting?.coverPrompt
+        ? { coverPrompt: matchingExisting.coverPrompt }
+        : {}),
     createdAt: params.createdAt ?? new Date().toISOString(),
   };
 
@@ -220,6 +228,8 @@ export function toQuestPassportFromSavedBook(
     title: book.title,
     premise: book.theme,
     coverImageUrl: book.coverImageUrl,
-    coverPrompt: `Dark 1990s fantasy book cover scene for quest: ${book.theme}`,
+    coverPrompt:
+      book.coverPrompt ||
+      `Dark 1990s fantasy book cover scene for quest: ${book.theme}`,
   };
 }

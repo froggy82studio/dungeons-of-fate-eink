@@ -1,23 +1,32 @@
 /**
  * Нарративный движок «Книги-Игры» и интеграция с Gemini API (Фаза 2: T009–T011).
  * Создаёт экземпляр new GoogleGenAI({ apiKey }) непосредственно перед каждым запросом,
- * использует каскад актуальных моделей (gemini-3.8-flash -> gemini-4-hydrogen -> gemini-3.5-flash-lite)
- * с автоматическим переключением при кодах 404/429 и строгую JSON-схему PARAGRAPH_RESPONSE_SCHEMA.
+ * использует модель gemini-2.5-flash и строгую JSON-схему PARAGRAPH_RESPONSE_SCHEMA.
  */
 
 import { GoogleGenAI, Type, Schema } from '@google/genai';
 import type {
   ChoiceType,
+  ChronicleMemory,
   Enemy,
+  EnemyTrait,
   GameState,
+  HeroEquipmentSlots,
+  HeroOriginId,
   InventoryItem,
   KeyValueStorage,
+  LoreNote,
   NarrativeMode,
   ParagraphChoice,
   ParagraphEffects,
   StoryParagraph,
 } from '../types/game';
 import {
+  createDefaultEquippedGear,
+  HERO_ORIGINS,
+  MAX_CHRONICLE_KEY_FACTS,
+  MAX_CLUES,
+  MAX_WORLD_ANCHORS,
   MIN_PARAGRAPHS_FOR_VICTORY,
   resolveNarrativeMode,
   resolveStoryAct,
@@ -32,145 +41,71 @@ import {
   SELECT_KEY_PROMPT_MESSAGE,
 } from './apiKeyManager';
 
+export const STORY_MODEL_NAME = 'gemini-3.8-flash';
 export const STORY_MODEL_CANDIDATES = [
   'gemini-3.8-flash',
   'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
 ] as const;
-export const STORY_MODEL_NAME = STORY_MODEL_CANDIDATES[0];
-export const MAX_HISTORY_CONTEXT_ITEMS = 5;
+export const MAX_HISTORY_CONTEXT_ITEMS = 12;
+export const MAX_PARAGRAPH_NUMBER = 550;
 
 let cachedWorkingModel: string | null = null;
 
-/**
- * Сбрасывает закэшированную рабочую текстовую модель (используется в модульных тестах и при смене ключа).
- */
-export function resetCachedWorkingStoryModel(): void {
+export function resetCachedStoryModelForTests(): void {
   cachedWorkingModel = null;
 }
 
-function extractStoryErrorCodeAndText(error: unknown): {
-  readonly statusCode: number | null;
-  readonly text: string;
-} {
-  let statusCode: number | null = null;
+function extractStoryErrorText(error: unknown): string {
   const parts: string[] = [];
-
-  if (error && typeof error === 'object') {
-    const errObj = error as {
-      status?: unknown;
-      code?: unknown;
-      error?: { code?: unknown; status?: unknown; message?: unknown };
-      message?: unknown;
-    };
-    const numericCandidates = [errObj.status, errObj.code, errObj.error?.code];
-    for (const candidate of numericCandidates) {
-      if (typeof candidate === 'number' && Number.isFinite(candidate)) {
-        statusCode = candidate;
-        break;
-      }
-    }
-    if (typeof errObj.message === 'string') {
-      parts.push(errObj.message);
-    }
-    if (typeof errObj.error?.message === 'string') {
-      parts.push(errObj.error.message);
-    }
+  if (error instanceof Error) {
+    parts.push(error.message);
   } else if (typeof error === 'string') {
     parts.push(error);
   }
-
   try {
     const serialized = JSON.stringify(error ?? '');
     if (serialized && serialized !== '{}') {
       parts.push(serialized);
     }
   } catch {
-    // Игнорируем циклические структуры
+    // Игнорируем циклические объекты
   }
-
-  return {
-    statusCode,
-    text: parts.join(' ').toLowerCase(),
-  };
+  return parts.join(' ');
 }
 
 /**
- * Определяет, является ли ошибка Gemini API кодом 404 (модель не найдена/недоступна)
- * или 429 (исчерпана квота/перегрузка Free Tier), при которых необходимо автоматически
- * перейти к следующей модели из цепочки STORY_MODEL_CANDIDATES.
+ * Определяет ошибки 404 (NOT_FOUND) или 429 (RESOURCE_EXHAUSTED / квота),
+ * при которых генератор обязан переключиться на следующую модель из STORY_MODEL_CANDIDATES.
  */
-export function isStoryModelFallbackError(error: unknown): boolean {
-  if (isProxyGenerationDisabledError(error)) {
-    return false;
-  }
-
-  const { statusCode, text } = extractStoryErrorCodeAndText(error);
-
-  if (
-    text.includes('api_key_invalid') ||
-    text.includes('api key not valid') ||
-    text.includes('invalid api key') ||
-    text.includes('unauthenticated')
-  ) {
-    return false;
-  }
-
-  if (statusCode === 404 || statusCode === 429) {
-    return true;
-  }
-
-  return (
-    text.includes('"code":404') ||
-    text.includes('"code": 404') ||
-    text.includes('status 404') ||
-    text.includes('http 404') ||
-    text.includes('not_found') ||
-    text.includes('is not found') ||
-    text.includes('model not found') ||
-    text.includes('requested entity was not found') ||
-    text.includes('"code":429') ||
-    text.includes('"code": 429') ||
-    text.includes('status 429') ||
-    text.includes('http 429') ||
-    text.includes('resource_exhausted') ||
-    text.includes('too many requests') ||
-    text.includes('rate limit') ||
-    text.includes('quota')
-  );
-}
-
-/**
- * Выполняет запрос по цепочке текстовых моделей с автоматическим переходом на следующую модель
- * при ошибках 404 (модель не найдена) и 429 (лимит/квота Free Tier).
- */
-export async function executeStoryModelCascade<T>(
-  models: readonly string[],
-  invokeModel: (modelName: string) => Promise<T>,
-): Promise<{ readonly result: T; readonly modelUsed: string; readonly attemptedModels: string[] }> {
-  const attemptedModels: string[] = [];
-  let lastError: unknown = null;
-
-  for (const modelName of models) {
-    attemptedModels.push(modelName);
-    try {
-      const result = await invokeModel(modelName);
-      return { result, modelUsed: modelName, attemptedModels };
-    } catch (error) {
-      lastError = error;
-      if (isProxyGenerationDisabledError(error)) {
-        break;
-      }
-      if (isStoryModelFallbackError(error)) {
-        continue;
-      }
-      if (isApiKeyInvalidOrNotFoundError(error)) {
-        break;
-      }
+export function isRetryableModelStatusError(error: unknown): boolean {
+  if (!error) return false;
+  if (typeof error === 'object') {
+    const record = error as { status?: unknown; code?: unknown };
+    if (
+      record.status === 404 ||
+      record.status === 429 ||
+      record.code === 404 ||
+      record.code === 429
+    ) {
+      return true;
     }
   }
-
-  throw lastError ?? new Error('Не удалось получить ответ ни от одной текстовой модели Gemini');
+  const normalized = extractStoryErrorText(error).toLowerCase();
+  return (
+    normalized.includes('"code":404') ||
+    normalized.includes('"code": 404') ||
+    normalized.includes('404 not_found') ||
+    normalized.includes('not_found') ||
+    normalized.includes('is not found') ||
+    normalized.includes('not supported for generatecontent') ||
+    normalized.includes('"code":429') ||
+    normalized.includes('"code": 429') ||
+    normalized.includes('resource_exhausted') ||
+    normalized.includes('too many requests') ||
+    normalized.includes('quota') ||
+    normalized.includes('rate limit')
+  );
 }
 
 export const GAMEBOOK_SYSTEM_PROMPT = `
@@ -190,19 +125,40 @@ export const GAMEBOOK_SYSTEM_PROMPT = `
 5. Акт V — Развязка (после 65+ параграфа при выполнении цели): эпилог и победный финал с подведением итогов пути.
 СТРОГИЙ ЗАПРЕТ РАННЕГО ФИНАЛА: КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО завершать квест победой (isVictory: true) до наступления Акта IV–V (минимум 55 пройденных параграфов)!
 
-БОЕВЫЕ МАГИЧЕСКИЕ СВИТКИ И РОСТ ГЕРОЯ:
-- Герой может находить в тайниках или покупать у торговцев одноразовые боевые магические свитки (добавляй их в stateChanges.itemsAdded): «Свиток Огненного Копья», «Свиток Ледяных Оков», «Свиток Щита Предков», «Свиток Молнии».
+БОЕВЫЕ МАГИЧЕСКИЕ СВИТКИ, СНАРЯЖЕНИЕ, ТОРГОВЦЫ И РОСТ ГЕРОЯ:
+- Герой может находить в тайниках или покупать у торговцев одноразовые боевые магические свитки (добавляй их в stateChanges.itemsAdded): «Свиток Огненного Копья», «Свиток Ледяных Оков», «Свиток Щита Предков», «Свиток Молнии». Их можно тратить не только в бою, но и в мирных/исследовательских сценах через скрытый выбор (stateChanges.itemsRemoved или consumedItems на выборе).
+- В Актах II–III поощряются мирные сцены с торговцами, лекарями, святилищами и привалами, где золото можно обменять (goldDelta < 0 или consumedGold > 0) на провизию (provisionsDelta > 0), отмычки, верёвку, противоядия, боевые свитки или именное снаряжение (например, «Рунный клинок», «Щит предков», «Амулет удачи»).
+- НИКОГДА не добавляй базовую походную выкладку («Меч», «Кожаный доспех», «Рюкзак», «Фляга») в stateChanges.itemsAdded, за исключением редкого сюжетного возврата ранее потерянного оружия или брони.
+- При выдаче нового именного оружия или полноценного доспеха («Рунный клинок», «Огненный меч», «Мифриловая кольчуга» и др.) явно опиши в художественном тексте замену старого оружия/брони новым (щит вроде «Щита предков» берётся дополнительно к броне). Если герой теряет или ломает оружие/броню, укажи точное название текущего предмета из блока «Экипировка и выкладка» (или «Меч»/«Кожаный доспех») в stateChanges.itemsRemoved.
+- За благословения, святилища, добрые поступки и талисманы восстанавливай текущую Удачу через положительный stateChanges.luckDelta (+1..+2).
 - За тренировку у мастера, победу над опасным мини-боссом, разгадку древней загадки или редкий эликсир изредка повышай НАЧАЛЬНЫЕ (максимальные) характеристики героя на +1 или +2 через поля stateChanges.initialSkillDelta, stateChanges.initialStaminaDelta или stateChanges.initialLuckDelta (упоминая это в художественном тексте).
+
+ПАМЯТЬ ЛЕТОПИСИ, УЛИКИ И КНИЖНЫЕ ВРЕЗКИ (СТРОГОЕ РАЗДЕЛЕНИЕ РОЛЕЙ):
+- Улики и тайные слова (stateChanges.cluesAdded / cluesRemoved, лимит ${MAX_CLUES}) — прикладной инструмент игрока: тайные пароли, рунические имена, коды замков и уязвимости врагов (enemy.weaknessClue), открывающие выборы clue_required или пробивающие защиту боссов. За одно прохождение используй до 8–12 уникальных улик (не больше ${MAX_CLUES}). Одноразовые пароли после срабатывания освобождай через stateChanges.cluesRemoved. НИКОГДА не запирай триумфальный финал за сбором всех 12 из 12 улик: для истинной развязки достаточно 1–2 ключевых улик/связок и всегда оставляй альтернативный путь к обычной победе.
+- Сквозные якоря мира (stateChanges.worldAnchorsAdded, всего 3–${MAX_WORLD_ANCHORS} за книгу) — прогресс понимания лора и главных опор сюжета (место действия, главная угроза, истинная природа артефакта/антагониста). На § 1–2 оставляй worldAnchorsAdded пустым; 1–2 вводные опоры раскрывай с 3–10 шага Акта I, а тайные якоря — в Актах III–IV при разгадке улик.
+- Ключевые факты летописи (stateChanges.chronicleFactsAdded, до ${MAX_CHRONICLE_KEY_FACTS}) — память мира о поступках героя, союзах, клятвах и судьбоносных выборах; именно они формируют персональный эпилог «Эхо ваших поступков» в финале. Не дублируй одну и ту же запись одновременно в cluesAdded, worldAnchorsAdded и chronicleFactsAdded.
+- Для важных стражей и боссов в Актах III–V (и обязательно при Мастерстве врага 10–11) указывай enemy.weaknessClue (точное название ранее открытой улики), чтобы знание уязвимости давало +1 к силе удара в бою и снимало черты armored / regenerating.
+- Изредка, когда герой находит обрывок дневника, эпитафию, письмо или высеченную руническую надпись, заполняй поле loreNote (title и text).
 
 ЖЁСТКИЕ ПРАВИЛА МЕХАНИКИ (НЕ НАРУШАТЬ):
 1. НИКОГДА не бросай кубики сам и не выдумывай исход боя или проверки в тексте будущего действия. Ты описываешь только текущую сцену и последствия УЖЕ совершённого действия/броска, переданного во входных данных.
-2. Номер параграфа (paragraphNumber) должен быть реалистичным трёхзначным числом от 2 до 400 (кроме стартового § 1), не совпадающим с предыдущими параграфами из истории.
-3. Всегда давай от 2 до 4 осмысленных вариантов выбора (choices).
-4. Учитывай инвентарь героя: если у игрока есть подходящий предмет (например, «Ржавый ключ» или «Верёвка»), добавь специальную условную гиперссылку с полем requiredItem (название предмета должно ТОЧНО совпадать с названием в рюкзаке героя).
-5. Не чаще чем раз в 2–3 параграфа вводи напряжённую ситуацию: либо встречу с противником (заполняй поле enemy, плавно масштабируя Мастерство врагов от 6–7 в начале до 10–12 у финального босса), либо проверку Удачи/Мастерства (type: "luck_check" или "skill_check").
-6. Изменения инвентаря, золота, выносливости и рост начальных характеристик передавай ТОЛЬКО через объект stateChanges, дублируя это событие в художественном тексте.
-7. Только после 55+ пройденных параграфов (в Акте IV–V), если герой достиг главной цели и поверг финального антагониста, установи isVictory: true и оставь массив choices пустым.
-8. Для каждого параграфа обязательно заполняй поле illustrationPrompt (одно лаконичное визуальное описание сцены на английском языке, до 140–160 символов, без текста и букв на картинке) и флаг isMajorEvent (true — для встречи с боссом/опасным врагом, смены Акта, находки ключевого артефакта или финала книги; false — для обычных сцен исследования).
+2. Номер параграфа (paragraphNumber) должен быть реалистичным числом от 2 до ${MAX_PARAGRAPH_NUMBER} (кроме стартового § 1), не совпадающим с предыдущими параграфами из истории.
+3. Всегда давай от 2 до 4 осмысленных вариантов выбора (choices). Если в параграфе присутствует обязательный противник (enemy), первый выбор ОБЯЗАН иметь type: "combat" (и targetParagraph на победный параграф); дополнительные выборы при враге допустимы только как мирный/хитрый обход до драки (clue_required, item_required, requiredGold).
+4. Учитывай инвентарь, экипировку, золото и знания героя:
+   - 1–2 раза за Акт, когда у игрока в рюкзаке есть подходящее снаряжение, ключ, артефакт или боевой свиток, добавляй скрытый бонусный вариант действия type: "item_required" с точным requiredItem и hiddenWhenLocked: true (при желании — с тактическим расходом предмета через consumedItems или stateChanges.itemsRemoved на следующем параграфе). В любом параграфе со скрытым выбором ОБЯЗАТЕЛЬНО оставляй минимум 1 открытый переход без требований предметов или улик (normal / skill_check / luck_check). Для явных сюжетных «замков» по уликам (clue_required) оставляй hiddenWhenLocked: false.
+   - ЛЮБОЙ выбор, ведущий к трате золота (goldDelta < 0 на следующем параграфе или consumedGold > 0 на самом выборе), ОБЯЗАН указывать положительное поле requiredGold (не меньше суммы списания!) и ВСЕГДА сопровождаться в этом же параграфе минимум 1 бесплатным альтернативным выбором (без requiredGold), чтобы игрок с 0 золота не оказался в тупике.
+5. Ориентир темпа боёв: 4–7 схваток на всю книгу (~1 бой раз в 7–11 параграфов; чередуй бои с исследованиями, диалогами и проверками Удачи/Мастерства). Жёсткая шкала врагов по Актам (НИКОГДА не превышай Мастерство 11 и Выносливость 14, сложность создавай чертами, а не раздуванием статов):
+   - Акт I: рядовые (SK 6–7, ST 5–7; без armored/regenerating).
+   - Акт II: рядовые (SK 7–8, ST 6–8), элита (SK 8, ST 8–9).
+   - Акт III: рядовые (SK 8, ST 7–9), элита/мини-босс (SK 9, ST 9–11).
+   - Акты IV–V: стражи (SK 9–10, ST 9–11) и финальный босс (SK 10–11, ST 12–14, обязательно с weaknessClue).
+   - Черты trait: armored | heavy_strike | regenerating | fire_vulnerable | ambusher | cowardly | frenzied; ставь canFlee: false только финальным боссам и безысходным дуэлям.
+6. Изменения инвентаря, золота, провизии, выносливости, удачи, улик и памяти летописи передавай ТОЛЬКО через объект stateChanges, дублируя это событие в художественном тексте.
+7. Только после 55+ пройденных параграфов (в Акте IV–V), если герой достиг главной цели и поверг финального антагониста, установи isVictory: true, endingCause: "victory" и оставь массив choices пустым.
+8. Смертельная ловушка и сюжетный провал в AI-книге:
+   - НИКОГДА не вводи мгновенную смерть «вслепую» без предупреждения. Смертельную ловушку (endingCause: "trap", choices: []) допустимо ставить ТОЛЬКО если в предыдущем параграфе было явное предупреждение об опасности и герой проигнорировал его или провалил проверку Удачи/Мастерства (в обычном начале книги в Акте I до 5-го шага ловушки со смертью запрещены).
+   - Сюжетный провал в кульминации Акта IV–V (endingCause: "defeat", choices: []) допустим, если герой потерпел роковую неудачу в финальной развязке. Во всех нефинальных параграфах ставь endingCause: null и isVictory: false.
+9. Для каждого параграфа обязательно заполняй поле illustrationPrompt (краткое, образное визуальное описание сцены на английском языке, 1–2 предложения, без текста и букв на картинке) и флаг isMajorEvent (true — для встречи с боссом/опасным врагом, смены Акта, находки ключевого артефакта или финала книги; false — для обычных сцен исследования).
 `;
 
 export interface TurnPromptParams {
@@ -211,6 +167,9 @@ export interface TurnPromptParams {
   actSummary?: string;
   narrativeMode?: NarrativeMode;
   paragraphsSinceLastCombat?: number;
+  chronicleMemory?: ChronicleMemory;
+  clues?: readonly string[];
+  heroOrigin?: HeroOriginId;
   historySummary: string[];
   playerState: {
     skill: number;
@@ -221,6 +180,7 @@ export interface TurnPromptParams {
     maxLuck?: number;
     gold: number;
     inventory: string[];
+    equippedGear?: HeroEquipmentSlots;
   };
   chosenActionText: string;
   diceOutcome?: string;
@@ -240,34 +200,56 @@ export function buildTurnPrompt(params: TurnPromptParams): string {
   let narrativePacingDirective: string;
   if (narrativeMode === 'ATMOSPHERE_AND_LORE') {
     narrativePacingDirective =
-      'РЕЖИМ ТЕМПА ПОВЕСТВОВАНИЯ: ATMOSPHERE_AND_LORE (Глубокая атмосфера, лор и исследование). СТРОГАЯ ДИРЕКТИВА: ЗАПРЕТИТЬ бой (поле enemy ОБЯЗАНО быть null) и проверки характеристик (ЗАПРЕЩЕНЫ type: "luck_check", "skill_check" и "combat"). Напиши насыщенный литературный параграф (180–260 слов), раскрывающий историю этого мира, архитектуру, диалоги с невраждебными персонажами, легенды, записи в старых книгах или поиск зацепок, а варианты выбора (choices) должны вести к изучению локации и общению.';
+      'РЕЖИМ ТЕМПА ПОВЕСТВОВАНИЯ: ATMOSPHERE_AND_LORE (Глубокая атмосфера, лор и исследование). СТРОГАЯ ДИРЕКТИВА: ЗАПРЕТИТЬ бой (поле enemy ОБЯЗАНО быть null) и проверки характеристик (ЗАПРЕЩЕНЫ type: "luck_check", "skill_check" и "combat"). Напиши насыщенный литературный параграф (180–260 слов), раскрывающий историю этого мира, архитектуру, диалоги с невраждебными персонажами, торговцев или святилища, легенды, записи в старых книгах или поиск зацепок, а варианты выбора (choices) должны вести к изучению локации и общению.';
   } else if (narrativeMode === 'RISING_TENSION') {
     narrativePacingDirective =
       'РЕЖИМ ТЕМПА ПОВЕСТВОВАНИЯ: RISING_TENSION (Нагнетание атмосферы и предчувствие опасности). СТРОГАЯ ДИРЕКТИВА: ЗАПРЕЩЁН внезапный бой (поле enemy ОБЯЗАНО быть null). Разрешены загадки, ловушки, тайники, напряжённые переговоры или проверка Удачи/Мастерства (luck_check / skill_check), но ещё без прямой схватки.';
   } else {
     narrativePacingDirective =
-      'РЕЖИМ ТЕМПА ПОВЕСТВОВАНИЯ: ACTION_ALLOWED (Разрешён экшн и испытания). ДИРЕКТИВА: Прошло достаточно мирных параграфов — если это уместно по сюжету и действию игрока, разрешено ввести бой с противником (enemy) или проверку Удачи/Мастерства (luck_check / skill_check).';
+      'РЕЖИМ ТЕМПА ПОВЕСТВОВАНИЯ: ACTION_ALLOWED (Разрешён экшн и испытания). ДИРЕКТИВА: Прошло достаточно мирных параграфов — если это уместно по сюжету и действию игрока, разрешено ввести бой с противником (enemy) или проверку Удачи/Мастерства (luck_check / skill_check), но соблюдай общий ритм 4–7 схваток на всю книгу (~1 бой раз в 7–11 шагов).';
   }
+
+  const worldAnchors = params.chronicleMemory?.worldAnchors ?? [];
+  const keyFacts = params.chronicleMemory?.keyFacts ?? [];
+  const clues = params.clues ?? [];
+  const originDef =
+    params.heroOrigin && params.heroOrigin in HERO_ORIGINS
+      ? HERO_ORIGINS[params.heroOrigin]
+      : HERO_ORIGINS.duelist;
+
+  const gear = params.playerState.equippedGear ?? createDefaultEquippedGear();
+  const defenseText = [gear.armor ?? 'Без брони', gear.shield].filter(Boolean).join(' + ');
+  const kitText = [
+    gear.hasBackpack ? 'Рюкзак' : 'без рюкзака',
+    gear.hasFlask ? 'Фляга' : 'без фляги',
+  ].join(', ');
 
   return `
 СЕТТИНГ КВЕСТА: ${params.questTitle}
 ТЕКУЩИЙ ЭТАП СЮЖЕТА (ШАГ № ${visitedCount} ИЗ 55–80): ${actLine}
 ${narrativePacingDirective}
 
-ПОСЛЕДНИЕ СОБЫТИЯ (хронология):
+ПАМЯТЬ ЛЕТОПИСИ:
+- Сквозные якоря мира (открыто: ${worldAnchors.length}): ${worldAnchors.length > 0 ? worldAnchors.join(' | ') : visitedCount <= 2 ? 'пока скрыты — на § 1–2 оставь worldAnchorsAdded пустым, вводные опоры начнёшь раскрывать с 3-го шага Акта I' : 'пока не закреплены — пора закрепить 1–2 вводные опоры сюжета (без спойлеров о предателе/разгадке) через worldAnchorsAdded'}${worldAnchors.length > 0 && worldAnchors.length < 4 ? ' (новые тайные якоря раскрывай в Актах III–IV при нахождении улик)' : ''}
+- Ключевые факты пути (${keyFacts.length}/${MAX_CHRONICLE_KEY_FACTS}): ${keyFacts.length > 0 ? keyFacts.join('; ') : 'пока не зафиксированы'}
+- Улики и кодовые слова (${clues.length}/${MAX_CLUES}): ${clues.length > 0 ? clues.join(', ') : 'пока нет'}${clues.length >= MAX_CLUES - 2 ? ' (ВНИМАНИЕ: слоты улик почти заполнены — не добавляй второстепенных улик и освобождай отработанные одноразовые пароли через stateChanges.cluesRemoved!)' : ''}
+
+ПОСЛЕДНИЕ СОБЫТИЯ (хронология, до ${MAX_HISTORY_CONTEXT_ITEMS} шагов):
 ${params.historySummary.length > 0 ? params.historySummary.join('\n') : 'Начало приключения (параграф 1).'}
 
 ТЕКУЩИЙ ЛИСТ ПРИКЛЮЧЕНЦА:
+- Происхождение: ${originDef.title} (${originDef.bonusSummary})
 - Мастерство: ${params.playerState.skill}${params.playerState.maxSkill ? ` / ${params.playerState.maxSkill} (кап 14)` : ''}
 - Выносливость: ${params.playerState.stamina} / ${params.playerState.maxStamina} (кап 28)
 - Удача: ${params.playerState.luck}${params.playerState.maxLuck ? ` / ${params.playerState.maxLuck} (кап 14)` : ''}
 - Золото: ${params.playerState.gold} зол.
-- Рюкзак: ${params.playerState.inventory.join(', ') || 'пусто'}
+- Экипировка и выкладка: Оружие: ${gear.weapon ?? 'Безоружен (-1 к силе удара)'}; Защита: ${defenseText}; Выкладка: ${kitText}
+- Рюкзак (находки и боевые свитки): ${params.playerState.inventory.join(', ') || 'нет особых находок'}
 
 ДЕЙСТВИЕ ИГРОКА: ${params.chosenActionText}
 ${params.diceOutcome ? `РЕЗУЛЬТАТ БРОСКА / БОЯ: ${params.diceOutcome}` : ''}
 
-Сгенерируй следующий параграф книги-игры строго в формате JSON по заданной схеме. ${
+Сгенерируй следующий параграф книги-игры строго в формате JSON по заданной схеме (paragraphNumber в диапазоне 2..${MAX_PARAGRAPH_NUMBER}, кроме стартового § 1). ${
     visitedCount < MIN_PARAGRAPHS_FOR_VICTORY
       ? `ВАЖНО: Сейчас шаг ${visitedCount} (меньше ${MIN_PARAGRAPHS_FOR_VICTORY}), поэтому isVictory ОБЯЗАН быть false, а приключение должно развиваться дальше согласно Акту ${actInfo.roman}!`
       : 'Герой достиг финальной стадии похода (Акт IV–V): при выполнении главной цели квеста можно завершить историю победой (isVictory: true).'
@@ -280,15 +262,25 @@ export const PARAGRAPH_RESPONSE_SCHEMA: Schema = {
   properties: {
     paragraphNumber: {
       type: Type.INTEGER,
-      description: 'Номер параграфа (1 для старта, далее случайное число 2..400, не повторяющееся в истории)',
+      description: `Номер параграфа (1 для старта, далее случайное число 2..${MAX_PARAGRAPH_NUMBER}, не повторяющееся в истории)`,
     },
     text: {
       type: Type.STRING,
       description: 'Художественный текст параграфа (2-4 абзаца, обращение на Вы, стиль книги-игры 90-х)',
     },
+    loreNote: {
+      type: Type.OBJECT,
+      nullable: true,
+      description: 'Редкая типографская врезка (найденная записка, вырванный лист дневника, руническая эпитафия), иначе null',
+      properties: {
+        title: { type: Type.STRING, nullable: true, description: 'Короткий заголовок врезки, например: Обрывок летописи' },
+        text: { type: Type.STRING, description: 'Текст записки или рунической надписи (1–3 предложения)' },
+      },
+      required: ['text'],
+    },
     illustrationPrompt: {
       type: Type.STRING,
-      description: 'Одно лаконичное визуальное описание сцены на английском языке (до 160 символов, без текста и надписей на изображении)',
+      description: 'Краткое визуальное описание сцены на английском языке для генерации книжной иллюстрации (без текста и надписей на изображении)',
     },
     isMajorEvent: {
       type: Type.BOOLEAN,
@@ -300,23 +292,44 @@ export const PARAGRAPH_RESPONSE_SCHEMA: Schema = {
       description: 'Заполняется, ТОЛЬКО если в этом параграфе начинается обязательный бой',
       properties: {
         name: { type: Type.STRING, description: 'Имя противника, например: Скелет-стражник' },
-        skill: { type: Type.INTEGER, description: 'Мастерство врага (от 6–7 в Акте I до 10–12 у финального босса в Акте IV)' },
-        stamina: { type: Type.INTEGER, description: 'Выносливость врага (от 4 до 18)' },
+        skill: { type: Type.INTEGER, description: 'Мастерство врага (от 6–7 в Акте I до 10–11 у финального босса в Акте IV–V; не выше 11)' },
+        stamina: { type: Type.INTEGER, description: 'Выносливость врага (от 4–7 в Акте I до 11–14 у босса; не выше 14)' },
+        trait: {
+          type: Type.STRING,
+          nullable: true,
+          enum: ['armored', 'heavy_strike', 'regenerating', 'fire_vulnerable', 'ambusher', 'cowardly', 'frenzied'],
+          description: 'Необязательная боевая особенность врага: armored (броня), heavy_strike (тяжёлый удар 3 ед.), regenerating (+1 Выносливости каждые 2 раунда), fire_vulnerable (+2 урона от свитков), ambusher (+1 к атаке в 1-м раунде), cowardly (бежит при Выносливости ≤ 2), frenzied (при Выносливости ≤ 3 +1 к атаке и получает +1 урона)',
+        },
+        weaknessClue: {
+          type: Type.STRING,
+          nullable: true,
+          description: 'Точное название уже известной или сюжетной улики из Памяти летописи, которая вскрывает уязвимость этого врага (+1 к удару героя и снятие armored/regenerating), иначе null',
+        },
+        canFlee: {
+          type: Type.BOOLEAN,
+          nullable: true,
+          description: 'true по умолчанию (герой может отступить), false только для финальных боссов и безысходных схваток',
+        },
       },
       required: ['name', 'skill', 'stamina'],
     },
     stateChanges: {
       type: Type.OBJECT,
-      description: 'Изменения характеристик и рюкзака, произошедшие прямо в тексте этого параграфа',
+      description: 'Изменения характеристик, рюкзака и Памяти летописи, произошедшие в этом параграфе',
       properties: {
         staminaDelta: { type: Type.INTEGER, description: 'Изменение текущей Выносливости (например, -2 от ловушки или +3 от источника, иначе 0)' },
-        luckDelta: { type: Type.INTEGER, description: 'Изменение текущей Удачи (обычно 0)' },
+        luckDelta: { type: Type.INTEGER, description: 'Изменение текущей Удачи (+1..+2 за благословение/святилище/добрый поступок, отрицательное за проклятие, иначе 0)' },
         initialSkillDelta: { type: Type.INTEGER, description: 'Редкое повышение НАЧАЛЬНОГО (максимального) Мастерства (+1 или +2 за урок мастера/подвиг, иначе 0)' },
         initialStaminaDelta: { type: Type.INTEGER, description: 'Редкое повышение НАЧАЛЬНОЙ (максимальной) Выносливости (+1 или +2 за редкий эликсир/испытание, иначе 0)' },
         initialLuckDelta: { type: Type.INTEGER, description: 'Редкое повышение НАЧАЛЬНОЙ (максимальной) Удачи (+1 или +2 за благословение/загадку, иначе 0)' },
-        goldDelta: { type: Type.INTEGER, description: 'Найденное или потраченное золото (иначе 0)' },
-        itemsAdded: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Новые предметы или боевые свитки в рюкзак (например: Свиток Огненного Копья, Свиток Ледяных Оков, Свиток Щита Предков, Свиток Молнии)' },
+        goldDelta: { type: Type.INTEGER, description: 'Найденное или потраченное у торговца золото (иначе 0)' },
+        provisionsDelta: { type: Type.INTEGER, nullable: true, description: 'Найденная или купленная провизия (+1..+2, иначе 0)' },
+        itemsAdded: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Новые предметы, именное снаряжение или боевые свитки в рюкзак' },
         itemsRemoved: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Потраченные или потерянные предметы' },
+        worldAnchorsAdded: { type: Type.ARRAY, items: { type: Type.STRING }, description: `Пусто на § 1–2; 1–2 вводные опоры лора начиная с 3-го шага Акта I (без спойлеров); тайные якоря добавлять только в Актах III–IV при раскрытии тайны (всего до 3–${MAX_WORLD_ANCHORS} за книгу)` },
+        chronicleFactsAdded: { type: Type.ARRAY, items: { type: Type.STRING }, description: '1–2 кратких поступка, клятвы или союза для памяти мира и финального эпилога (не дублировать с cluesAdded/worldAnchorsAdded), иначе пусто' },
+        cluesAdded: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Прикладные пароли, кодовые слова или уязвимости врагов для clue_required / weaknessClue (до 12 за книгу), иначе пусто' },
+        cluesRemoved: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Использованные одноразовые пароли/улики для освобождения слота, иначе пусто' },
       },
       required: ['staminaDelta', 'luckDelta', 'goldDelta', 'itemsAdded', 'itemsRemoved'],
     },
@@ -327,17 +340,43 @@ export const PARAGRAPH_RESPONSE_SCHEMA: Schema = {
         type: Type.OBJECT,
         properties: {
           id: { type: Type.STRING },
-          targetParagraph: { type: Type.INTEGER, description: 'Номер параграфа назначения (2..400)' },
+          targetParagraph: { type: Type.INTEGER, description: `Номер параграфа назначения (2..${MAX_PARAGRAPH_NUMBER})` },
           label: { type: Type.STRING, description: 'Текст книжной ссылки, например: Осторожно приоткрыть дубовую дверь' },
           type: {
             type: Type.STRING,
-            enum: ['normal', 'item_required', 'luck_check', 'skill_check', 'combat'],
+            enum: ['normal', 'item_required', 'clue_required', 'luck_check', 'skill_check', 'combat'],
             description: 'Тип перехода (согласован с ChoiceType)',
           },
           requiredItem: {
             type: Type.STRING,
             nullable: true,
             description: 'Точное название предмета из рюкзака, если type === item_required',
+          },
+          requiredClue: {
+            type: Type.STRING,
+            nullable: true,
+            description: 'Точное название улики или пароля из Памяти летописи, если type === clue_required',
+          },
+          hiddenWhenLocked: {
+            type: Type.BOOLEAN,
+            nullable: true,
+            description: 'true — скрыть кнопку выбора до наличия нужного предмета/улики у героя (без спойлеров); false/null — показывать обычно',
+          },
+          consumedItems: {
+            type: Type.ARRAY,
+            nullable: true,
+            items: { type: Type.STRING },
+            description: 'Необязательный список предметов из рюкзака, расходуемых сразу при выборе этого варианта',
+          },
+          requiredGold: {
+            type: Type.INTEGER,
+            nullable: true,
+            description: 'Минимальное количество золотых монет у героя, необходимое для совершения платного перехода (обязательно, если тратится золото)',
+          },
+          consumedGold: {
+            type: Type.INTEGER,
+            nullable: true,
+            description: 'Количество золота, списываемое сразу при выборе этого варианта (если списание не перенесено в goldDelta следующего параграфа)',
           },
         },
         required: ['id', 'targetParagraph', 'label', 'type'],
@@ -346,6 +385,12 @@ export const PARAGRAPH_RESPONSE_SCHEMA: Schema = {
     isVictory: {
       type: Type.BOOLEAN,
       description: 'true, только если герой успешно завершил весь квест в Акте IV–V (после 55+ пройденных параграфов)',
+    },
+    endingCause: {
+      type: Type.STRING,
+      nullable: true,
+      enum: ['victory', 'trap', 'defeat'],
+      description: 'Причина финала: victory (победа после 55+ шагов), trap (смертельная ловушка после предупреждения/провала проверки), defeat (сюжетный провал в кульминации), иначе null',
     },
   },
   required: [
@@ -367,6 +412,11 @@ export interface RawGeneratedChoice {
   text?: string;
   type?: string;
   requiredItem?: string | null;
+  requiredClue?: string | null;
+  hiddenWhenLocked?: boolean | null;
+  consumedItems?: string[] | null;
+  requiredGold?: number | null;
+  consumedGold?: number | null;
 }
 
 export interface RawGeneratedParagraph {
@@ -375,6 +425,10 @@ export interface RawGeneratedParagraph {
   title?: string;
   text?: string;
   content?: string[];
+  loreNote?: {
+    title?: string | null;
+    text?: string | null;
+  } | null;
   illustrationPrompt?: string;
   isMajorEvent?: boolean;
   enemy?: {
@@ -382,6 +436,10 @@ export interface RawGeneratedParagraph {
     skill?: number;
     stamina?: number;
     description?: string;
+    trait?: string | null;
+    weaknessClue?: string | null;
+    canFlee?: boolean | null;
+    fleeTargetParagraph?: number | null;
   } | null;
   stateChanges?: {
     staminaDelta?: number;
@@ -394,9 +452,14 @@ export interface RawGeneratedParagraph {
     provisionsDelta?: number;
     itemsAdded?: string[];
     itemsRemoved?: string[];
+    cluesAdded?: string[];
+    cluesRemoved?: string[];
+    worldAnchorsAdded?: string[];
+    chronicleFactsAdded?: string[];
   } | null;
   choices?: RawGeneratedChoice[];
   isVictory?: boolean;
+  endingCause?: string | null;
 }
 
 export type StoryGeneratorErrorCode =
@@ -438,6 +501,8 @@ export function normalizeChoiceType(rawType: unknown): ChoiceType {
   switch (normalized) {
     case 'item_required':
       return 'item_required';
+    case 'clue_required':
+      return 'clue_required';
     case 'luck_check':
       return 'luck_check';
     case 'skill_check':
@@ -450,9 +515,27 @@ export function normalizeChoiceType(rawType: unknown): ChoiceType {
   }
 }
 
+const VALID_ENEMY_TRAITS: ReadonlySet<EnemyTrait> = new Set([
+  'armored',
+  'heavy_strike',
+  'regenerating',
+  'fire_vulnerable',
+  'ambusher',
+  'cowardly',
+  'frenzied',
+]);
+
+export function normalizeEnemyTrait(rawTrait: unknown): EnemyTrait | undefined {
+  if (typeof rawTrait !== 'string') {
+    return undefined;
+  }
+  const normalized = rawTrait.trim().toLowerCase() as EnemyTrait;
+  return VALID_ENEMY_TRAITS.has(normalized) ? normalized : undefined;
+}
+
 /**
- * Формирует сжатый контекст из GameState (последние 5 параграфов истории, текущий Акт I–V,
- * характеристики, инвентарь, действие игрока и результат броска/боя) для передачи в buildTurnPrompt (Задачи T010, T052).
+ * Формирует сжатый контекст из GameState (последние 12 параграфов истории, Память летописи,
+ * улики, происхождение героя, текущий Акт I–V, характеристики, инвентарь и действие) для передачи в buildTurnPrompt (Задачи T010, T052, T081).
  */
 export function buildTurnPromptFromState(
   state: GameState,
@@ -485,6 +568,9 @@ export function buildTurnPromptFromState(
     actSummary,
     narrativeMode,
     paragraphsSinceLastCombat: state.paragraphsSinceLastCombat ?? 0,
+    chronicleMemory: state.chronicleMemory,
+    clues: state.clues,
+    heroOrigin: state.heroOrigin,
     historySummary,
     playerState: {
       skill: state.hero.skill.current,
@@ -495,6 +581,7 @@ export function buildTurnPromptFromState(
       maxLuck: state.hero.luck.max,
       gold: state.hero.gold,
       inventory: state.inventory.map((item) => item.name),
+      equippedGear: state.equippedGear ?? createDefaultEquippedGear(),
     },
     chosenActionText: actionWithTarget,
     diceOutcome: options.diceOutcome,
@@ -513,20 +600,21 @@ function pickUniqueParagraphNumber(
     typeof preferred === 'number' &&
     Number.isFinite(preferred) &&
     preferred >= 2 &&
-    preferred <= 400 &&
+    preferred <= MAX_PARAGRAPH_NUMBER &&
     !usedNumbers.has(preferred)
   ) {
     return Math.round(preferred);
   }
 
-  let candidate = clampInt(fallbackSeed, 2, 399);
-  for (let offset = 0; offset < 398; offset++) {
-    const num = ((candidate - 2 + offset) % 399) + 2;
+  const rangeSpan = MAX_PARAGRAPH_NUMBER - 1;
+  const candidate = clampInt(fallbackSeed, 2, MAX_PARAGRAPH_NUMBER - 1);
+  for (let offset = 0; offset < rangeSpan; offset++) {
+    const num = ((candidate - 2 + offset) % rangeSpan) + 2;
     if (!usedNumbers.has(num)) {
       return num;
     }
   }
-  return 400;
+  return MAX_PARAGRAPH_NUMBER;
 }
 
 function splitParagraphText(rawText: string | undefined, rawContent?: string[]): string[] {
@@ -580,7 +668,7 @@ export function normalizeGeneratedParagraph(
         : undefined;
 
   let paragraphNumber: number;
-  if (typeof requestedNum === 'number' && requestedNum >= 1 && requestedNum <= 400) {
+  if (typeof requestedNum === 'number' && requestedNum >= 1 && requestedNum <= MAX_PARAGRAPH_NUMBER) {
     paragraphNumber = Math.round(requestedNum);
   } else {
     paragraphNumber = pickUniqueParagraphNumber(
@@ -593,8 +681,26 @@ export function normalizeGeneratedParagraph(
 
   const content = splitParagraphText(raw.text, raw.content);
 
-  // Нормализация эффектов параграфа (stateChanges), включая редкий рост начальных характеристик (+1..+2)
+  let loreNote: LoreNote | undefined;
+  if (raw.loreNote && typeof raw.loreNote === 'object' && typeof raw.loreNote.text === 'string') {
+    const noteText = raw.loreNote.text.trim();
+    if (noteText) {
+      const noteTitle =
+        typeof raw.loreNote.title === 'string' && raw.loreNote.title.trim()
+          ? raw.loreNote.title.trim()
+          : undefined;
+      loreNote = {
+        ...(noteTitle ? { title: noteTitle } : {}),
+        text: noteText,
+      };
+    }
+  }
+
+  // Нормализация эффектов параграфа (stateChanges), включая редкий рост начальных характеристик и Память летописи
   const sc = raw.stateChanges;
+  const cleanStringArray = (val: unknown): string[] =>
+    Array.isArray(val) ? val.map((item) => String(item).trim()).filter(Boolean) : [];
+
   const effects: ParagraphEffects | undefined = sc
     ? {
         staminaDelta: typeof sc.staminaDelta === 'number' ? Math.round(sc.staminaDelta) : 0,
@@ -615,12 +721,12 @@ export function normalizeGeneratedParagraph(
         goldDelta: typeof sc.goldDelta === 'number' ? Math.round(sc.goldDelta) : 0,
         provisionsDelta:
           typeof sc.provisionsDelta === 'number' ? Math.round(sc.provisionsDelta) : 0,
-        itemsAdded: Array.isArray(sc.itemsAdded)
-          ? sc.itemsAdded.map((item) => String(item).trim()).filter(Boolean)
-          : [],
-        itemsRemoved: Array.isArray(sc.itemsRemoved)
-          ? sc.itemsRemoved.map((item) => String(item).trim()).filter(Boolean)
-          : [],
+        itemsAdded: cleanStringArray(sc.itemsAdded),
+        itemsRemoved: cleanStringArray(sc.itemsRemoved),
+        worldAnchorsAdded: cleanStringArray(sc.worldAnchorsAdded),
+        chronicleFactsAdded: cleanStringArray(sc.chronicleFactsAdded),
+        cluesAdded: cleanStringArray(sc.cluesAdded),
+        cluesRemoved: cleanStringArray(sc.cluesRemoved),
       }
     : undefined;
 
@@ -640,11 +746,30 @@ export function normalizeGeneratedParagraph(
   const isChecksForbiddenByPacing =
     options?.narrativeMode === 'ATMOSPHERE_AND_LORE';
 
-  // Нормализация противника (enemy): в Актах IV–V (visitedCount >= 53) допускается Мастерство босса до 12
+  // Нормализация противника (enemy) по таблице актов:
+  // Акт I (<= 6): SK <= 7, ST <= 7; Акт II (<= 15): SK <= 8, ST <= 9;
+  // Акт III (<= 52): SK <= 9, ST <= 11; Акты IV–V (>= 53): SK <= 11, ST <= 14.
+  const visitedForEnemyCap = options?.visitedCount;
   const maxAllowedEnemySkill =
-    typeof options?.visitedCount === 'number' && options.visitedCount >= 53 ? 12 : 11;
+    typeof visitedForEnemyCap === 'number'
+      ? visitedForEnemyCap <= 6
+        ? 7
+        : visitedForEnemyCap <= 15
+          ? 8
+          : visitedForEnemyCap <= 52
+            ? 9
+            : 11
+      : 11;
   const maxAllowedEnemyStamina =
-    typeof options?.visitedCount === 'number' && options.visitedCount >= 53 ? 18 : 16;
+    typeof visitedForEnemyCap === 'number'
+      ? visitedForEnemyCap <= 6
+        ? 7
+        : visitedForEnemyCap <= 15
+          ? 9
+          : visitedForEnemyCap <= 52
+            ? 11
+            : 14
+      : 14;
 
   let enemy: Enemy | undefined;
   if (
@@ -664,6 +789,20 @@ export function normalizeGeneratedParagraph(
       4,
       maxAllowedEnemyStamina,
     );
+    const trait = normalizeEnemyTrait(raw.enemy.trait);
+    const weaknessClue =
+      typeof raw.enemy.weaknessClue === 'string' && raw.enemy.weaknessClue.trim()
+        ? raw.enemy.weaknessClue.trim()
+        : undefined;
+    const canFlee =
+      typeof raw.enemy.canFlee === 'boolean' ? raw.enemy.canFlee : true;
+    const fleeTargetParagraph =
+      typeof raw.enemy.fleeTargetParagraph === 'number' &&
+      raw.enemy.fleeTargetParagraph >= 2 &&
+      raw.enemy.fleeTargetParagraph <= MAX_PARAGRAPH_NUMBER
+        ? Math.round(raw.enemy.fleeTargetParagraph)
+        : undefined;
+
     enemy = {
       id: `enemy-${paragraphNumber}`,
       name: raw.enemy.name.trim(),
@@ -671,6 +810,10 @@ export function normalizeGeneratedParagraph(
       stamina: enemyStamina,
       maxStamina: enemyStamina,
       description: raw.enemy.description,
+      ...(trait ? { trait } : {}),
+      ...(weaknessClue ? { weaknessClue } : {}),
+      canFlee,
+      ...(fleeTargetParagraph ? { fleeTargetParagraph } : {}),
     };
   }
 
@@ -679,7 +822,34 @@ export function normalizeGeneratedParagraph(
     typeof options?.visitedCount === 'number'
       ? options.visitedCount >= MIN_PARAGRAPHS_FOR_VICTORY
       : true;
-  const isVictory = Boolean(raw.isVictory) && canCompleteQuestWithVictory;
+  const rawEndingCause =
+    typeof raw.endingCause === 'string'
+      ? raw.endingCause.trim().toLowerCase()
+      : null;
+  const isVictory =
+    (Boolean(raw.isVictory) || rawEndingCause === 'victory') &&
+    canCompleteQuestWithVictory;
+  const canTerminateWithDefeat =
+    !isVictory &&
+    !isEarlyExposition &&
+    paragraphNumber !== 1 &&
+    !enemy;
+  const isTrapEnding =
+    canTerminateWithDefeat &&
+    (rawEndingCause === 'trap' ||
+      (rawEndingCause === 'defeat' &&
+        typeof options?.visitedCount === 'number' &&
+        options.visitedCount < MIN_PARAGRAPHS_FOR_VICTORY));
+  const isStoryDefeatEnding =
+    canTerminateWithDefeat && !isTrapEnding && rawEndingCause === 'defeat';
+  const isAnyEnding = isVictory || isTrapEnding || isStoryDefeatEnding;
+  const resolvedEndingCause = isVictory
+    ? ('victory' as const)
+    : isTrapEnding
+      ? ('trap' as const)
+      : isStoryDefeatEnding
+        ? ('defeat' as const)
+        : undefined;
 
   const rawChoices = Array.isArray(raw.choices) ? raw.choices : [];
   const normalizedChoices: ParagraphChoice[] = [];
@@ -725,19 +895,93 @@ export function normalizeGeneratedParagraph(
         ? rc.requiredItem.trim()
         : undefined;
 
+    const requiredClue =
+      choiceType === 'clue_required' && typeof rc.requiredClue === 'string' && rc.requiredClue.trim()
+        ? rc.requiredClue.trim()
+        : undefined;
+
+    let resolvedType: ChoiceType = choiceType;
+    if (choiceType === 'item_required') {
+      resolvedType = requiredItem ? 'item_required' : 'normal';
+    } else if (choiceType === 'clue_required') {
+      resolvedType = requiredClue ? 'clue_required' : 'normal';
+    }
+
+    const rawRequiredGold =
+      typeof rc.requiredGold === 'number' && Number.isFinite(rc.requiredGold)
+        ? Math.round(rc.requiredGold)
+        : undefined;
+    const rawConsumedGold =
+      typeof rc.consumedGold === 'number' && Number.isFinite(rc.consumedGold)
+        ? Math.round(rc.consumedGold)
+        : undefined;
+    const consumedGold =
+      rawConsumedGold !== undefined && rawConsumedGold > 0 ? rawConsumedGold : undefined;
+    const requiredGold =
+      rawRequiredGold !== undefined && rawRequiredGold > 0
+        ? consumedGold !== undefined
+          ? Math.max(rawRequiredGold, consumedGold)
+          : rawRequiredGold
+        : consumedGold !== undefined
+          ? consumedGold
+          : undefined;
+
+    const hiddenWhenLocked =
+      Boolean(rc.hiddenWhenLocked) &&
+      (resolvedType === 'item_required' ||
+        resolvedType === 'clue_required' ||
+        requiredGold !== undefined);
+
+    const consumedItems = cleanStringArray(rc.consumedItems);
+
     normalizedChoices.push({
       id: typeof rc.id === 'string' && rc.id.trim() ? rc.id.trim() : `choice-${paragraphNumber}-${i + 1}`,
       text: labelText,
       targetParagraph,
       failureTargetParagraph,
-      type: requiredItem ? 'item_required' : choiceType === 'item_required' ? 'normal' : choiceType,
+      type: resolvedType,
       requiredItem,
+      requiredClue,
+      ...(hiddenWhenLocked ? { hiddenWhenLocked: true } : {}),
+      ...(consumedItems.length > 0 ? { consumedItems } : {}),
+      ...(requiredGold !== undefined ? { requiredGold } : {}),
+      ...(consumedGold !== undefined ? { consumedGold } : {}),
     });
   }
 
-  // Если не финал победы (или ранняя победа была заблокирована до 55 шага), но модель вернула пустой массив choices,
+  // Страховка: если среди сгенерированных вариантов есть скрытые или платные выборы,
+  // но ни одного бесплатного открытого перехода нет — добавляем безопасный бесплатный вариант.
+  const hasHiddenChoice = normalizedChoices.some((c) => Boolean(c.hiddenWhenLocked));
+  const hasGoldLockedChoice = normalizedChoices.some(
+    (c) => typeof c.requiredGold === 'number' && c.requiredGold > 0,
+  );
+  const hasOpenFallback = normalizedChoices.some(
+    (c) =>
+      !c.hiddenWhenLocked &&
+      c.type !== 'item_required' &&
+      c.type !== 'clue_required' &&
+      !(typeof c.requiredGold === 'number' && c.requiredGold > 0),
+  );
+  if (!isAnyEnding && !enemy && (hasHiddenChoice || hasGoldLockedChoice) && !hasOpenFallback) {
+    const safeTarget = pickUniqueParagraphNumber(
+      undefined,
+      usedSet,
+      paragraphNumber + 19,
+    );
+    usedSet.add(safeTarget);
+    normalizedChoices.push({
+      id: `choice-${paragraphNumber}-open-fallback`,
+      text: hasGoldLockedChoice && !hasHiddenChoice
+        ? 'Отказаться от трат и продолжить путь своим ходом'
+        : 'Осмотреть окружение и двинуться обычным путём',
+      targetParagraph: safeTarget,
+      type: 'normal',
+    });
+  }
+
+  // Если не финал (или ранняя победа была заблокирована до 55 шага), но модель вернула пустой массив choices,
   // создаём страховочные ссылки продолжения приключения
-  if (!isVictory && normalizedChoices.length === 0) {
+  if (!isAnyEnding && normalizedChoices.length === 0) {
     const fallbackTarget1 = pickUniqueParagraphNumber(
       undefined,
       usedSet,
@@ -778,25 +1022,45 @@ export function normalizeGeneratedParagraph(
       : enemy
         ? `A lone fantasy adventurer clashing swords with ${enemy.name} in a torchlit stone dungeon corridor`
         : isVictory
-          ? 'A triumphant fantasy adventurer holding a glowing ancient relic in a vaulted castle chamber'
-          : 'A lone fantasy adventurer with a sword and lantern exploring a dark medieval stone dungeon corridor';
+          ? 'A triumphant fantasy adventurer raising a glowing blade beside an unrolled chronicle scroll, classic vintage fantasy illustration'
+          : isTrapEnding
+            ? 'A sprung iron mechanical trap with snapped rope and shattered travel lantern on cracked stones, classic vintage fantasy illustration'
+            : isStoryDefeatEnding
+              ? 'A cracked hourglass spilling sand beside an extinguished candle and torn map scroll in mist, classic vintage fantasy illustration'
+              : 'A lone fantasy adventurer with a sword and lantern exploring a dark medieval stone dungeon corridor';
 
   const isMajorEvent =
     typeof raw.isMajorEvent === 'boolean'
-      ? raw.isMajorEvent || isVictory
-      : Boolean(enemy) || isVictory;
+      ? raw.isMajorEvent || isVictory || isStoryDefeatEnding
+      : Boolean(enemy) || isVictory || isStoryDefeatEnding;
 
   return {
     number: paragraphNumber,
     title: raw.title,
     content,
+    ...(loreNote ? { loreNote } : {}),
     illustrationPrompt: rawPrompt,
     isMajorEvent,
     effects,
     enemy,
     victoryTargetParagraph,
-    choices: isVictory ? [] : normalizedChoices,
-    isEnding: isVictory ? 'victory' : null,
+    choices: isAnyEnding ? [] : normalizedChoices,
+    isEnding: isVictory ? 'victory' : isTrapEnding || isStoryDefeatEnding ? 'defeat' : null,
+    ...(resolvedEndingCause ? { endingCause: resolvedEndingCause } : {}),
+  };
+}
+
+export interface StoryGenerateContentClient {
+  models: {
+    generateContent: (params: {
+      model: string;
+      contents: string;
+      config: {
+        systemInstruction: string;
+        responseMimeType: string;
+        responseSchema: Schema;
+      };
+    }) => Promise<{ text?: string }>;
   };
 }
 
@@ -806,12 +1070,14 @@ export interface GenerateParagraphRequest {
   readonly targetParagraph?: number;
   readonly diceOutcome?: string;
   readonly storage?: KeyValueStorage;
+  readonly client?: StoryGenerateContentClient;
 }
 
 /**
  * Запрашивает следующий параграф у Gemini API.
  * Создаёт new GoogleGenAI({ apiKey }) непосредственно перед запросом, чтобы
  * подхватить актуальный ключ.
+ * При ошибке 404 или 429 автоматически пробует следующую модель из STORY_MODEL_CANDIDATES.
  * При ошибке не модифицирует переданный GameState, позволяя повторить запрос («Перепечатать страницу»).
  */
 export async function generateNextParagraph(
@@ -835,43 +1101,44 @@ export async function generateNextParagraph(
   const userPrompt = buildTurnPrompt(promptParams);
 
   // Инициализация new GoogleGenAI непосредственно перед каждым запросом (Требование п. 3)
-  const ai = new GoogleGenAI({ apiKey });
+  const ai: StoryGenerateContentClient =
+    request.client ?? new GoogleGenAI({ apiKey });
 
-  const modelsToTry =
-    cachedWorkingModel &&
-    STORY_MODEL_CANDIDATES.includes(
-      cachedWorkingModel as (typeof STORY_MODEL_CANDIDATES)[number],
-    )
-      ? [
-          cachedWorkingModel,
-          ...STORY_MODEL_CANDIDATES.filter((m) => m !== cachedWorkingModel),
-        ]
-      : [...STORY_MODEL_CANDIDATES];
+  const modelsToTry = cachedWorkingModel
+    ? [cachedWorkingModel, ...STORY_MODEL_CANDIDATES.filter((m) => m !== cachedWorkingModel)]
+    : [...STORY_MODEL_CANDIDATES];
 
   let rawResponseText: string | undefined;
   let lastError: unknown = null;
 
-  try {
-    const cascadeOutcome = await executeStoryModelCascade(
-      modelsToTry,
-      async (modelName) => {
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents: userPrompt,
-          config: {
-            systemInstruction: GAMEBOOK_SYSTEM_PROMPT,
-            responseMimeType: 'application/json',
-            responseSchema: PARAGRAPH_RESPONSE_SCHEMA,
-          },
-        });
-        return response.text;
-      },
-    );
-    rawResponseText = cascadeOutcome.result;
-    cachedWorkingModel = cascadeOutcome.modelUsed;
-  } catch (error) {
-    lastError = error;
-    cachedWorkingModel = null;
+  for (const modelName of modelsToTry) {
+    try {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: userPrompt,
+        config: {
+          systemInstruction: GAMEBOOK_SYSTEM_PROMPT,
+          responseMimeType: 'application/json',
+          responseSchema: PARAGRAPH_RESPONSE_SCHEMA,
+        },
+      });
+      rawResponseText = response.text;
+      cachedWorkingModel = modelName;
+      lastError = null;
+      break;
+    } catch (error) {
+      lastError = error;
+      if (cachedWorkingModel === modelName) {
+        cachedWorkingModel = null;
+      }
+      if (isProxyGenerationDisabledError(error)) {
+        break;
+      }
+      // При коде 404 или 429 обязательно пробуем следующую модель из цепочки STORY_MODEL_CANDIDATES
+      if (!isRetryableModelStatusError(error) && isApiKeyInvalidOrNotFoundError(error)) {
+        break;
+      }
+    }
   }
 
   if (lastError) {

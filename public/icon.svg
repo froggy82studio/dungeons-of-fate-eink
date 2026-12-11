@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" fill="#FFFFFF" />
+  <rect x="22" y="22" width="468" height="468" fill="none" stroke="#000000" stroke-width="9" />
+  <rect x="34" y="34" width="444" height="444" fill="none" stroke="#000000" stroke-width="3" />
+  <g transform="scale(0.5) translate(512 512) scale(1.06) translate(-512 -512)">
+    
+  <g stroke="#000000" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Left-bottom to right-top sword -->
+    <g transform="translate(512 512) rotate(-45) translate(-512 -512)">
+      <!-- Blade -->
+      <polygon points="512,135 538,200 532,635 492,635 486,200" fill="#FFFFFF" stroke-width="14" />
+      <!-- Blade fuller & shading lines -->
+      <line x1="512" y1="185" x2="512" y2="620" stroke-width="8" />
+      <line x1="500" y1="220" x2="500" y2="615" stroke-width="4" />
+      <!-- Crossguard -->
+      <path d="M418,632 Q512,662 606,632 L598,664 Q512,684 426,664 Z" fill="#000000" stroke-width="10" />
+      <!-- Grip -->
+      <rect x="496" y="666" width="32" height="122" rx="6" fill="#000000" stroke-width="10" />
+      <line x1="496" y1="700" x2="528" y2="712" stroke="#FFFFFF" stroke-width="5" />
+      <line x1="496" y1="734" x2="528" y2="746" stroke="#FFFFFF" stroke-width="5" />
+      <line x1="496" y1="768" x2="528" y2="780" stroke="#FFFFFF" stroke-width="5" />
+      <!-- Pommel -->
+      <circle cx="512" cy="816" r="30" fill="#FFFFFF" stroke-width="14" />
+      <circle cx="512" cy="816" r="11" fill="#000000" stroke="none" />
+    </g>
+
+    <!-- Right-bottom to left-top sword -->
+    <g transform="translate(512 512) rotate(45) translate(-512 -512)">
+      <!-- Blade -->
+      <polygon points="512,135 538,200 532,635 492,635 486,200" fill="#FFFFFF" stroke-width="14" />
+      <line x1="512" y1="185" x2="512" y2="620" stroke-width="8" />
+      <line x1="524" y1="220" x2="524" y2="615" stroke-width="4" />
+      <!-- Crossguard -->
+      <path d="M418,632 Q512,662 606,632 L598,664 Q512,684 426,664 Z" fill="#000000" stroke-width="10" />
+      <!-- Grip -->
+      <rect x="496" y="666" width="32" height="122" rx="6" fill="#000000" stroke-width="10" />
+      <line x1="496" y1="700" x2="528" y2="712" stroke="#FFFFFF" stroke-width="5" />
+      <line x1="496" y1="734" x2="528" y2="746" stroke="#FFFFFF" stroke-width="5" />
+      <line x1="496" y1="768" x2="528" y2="780" stroke="#FFFFFF" stroke-width="5" />
+      <!-- Pommel -->
+      <circle cx="512" cy="816" r="30" fill="#FFFFFF" stroke-width="14" />
+      <circle cx="512" cy="816" r="11" fill="#000000" stroke="none" />
+    </g>
+
+    <!-- Isometric 6-sided Die (Top=5, Left=4, Right=1) -->
+    <g>
+      <!-- Outer white backing to cleanly separate die from swords -->
+      <polygon points="512,302 688,402 688,608 512,710 336,608 336,402" fill="#FFFFFF" stroke="#000000" stroke-width="18" />
+      <!-- Top face (5 pips) -->
+      <polygon points="512,314 676,408 512,502 348,408" fill="#FFFFFF" stroke="#000000" stroke-width="12" />
+      <!-- Left face (4 pips, subtle E-Ink stipple/tone #F2F2F2) -->
+      <polygon points="348,408 512,502 512,698 348,602" fill="#F2F2F2" stroke="#000000" stroke-width="12" />
+      <!-- Right face (1 pip, subtle #E6E6E6 shade) -->
+      <polygon points="676,408 512,502 512,698 676,602" fill="#E6E6E6" stroke="#000000" stroke-width="12" />
+
+      <!-- Top face: 5 pips -->
+      <ellipse cx="512" cy="364" rx="18" ry="11" fill="#000000" stroke="none" />
+      <ellipse cx="430" cy="408" rx="18" ry="11" fill="#000000" stroke="none" />
+      <ellipse cx="512" cy="408" rx="18" ry="11" fill="#000000" stroke="none" />
+      <ellipse cx="594" cy="408" rx="18" ry="11" fill="#000000" stroke="none" />
+      <ellipse cx="512" cy="452" rx="18" ry="11" fill="#000000" stroke="none" />
+
+      <!-- Left face: 4 pips (skewed along isometric plane) -->
+      <ellipse cx="394" cy="488" rx="14" ry="19" transform="rotate(-28 394 488)" fill="#000000" stroke="none" />
+      <ellipse cx="466" cy="530" rx="14" ry="19" transform="rotate(-28 466 530)" fill="#000000" stroke="none" />
+      <ellipse cx="394" cy="574" rx="14" ry="19" transform="rotate(-28 394 574)" fill="#000000" stroke="none" />
+      <ellipse cx="466" cy="616" rx="14" ry="19" transform="rotate(-28 466 616)" fill="#000000" stroke="none" />
+
+      <!-- Right face: 1 prominent pip -->
+      <ellipse cx="594" cy="552" rx="22" ry="30" transform="rotate(28 594 552)" fill="#000000" stroke="none" />
+    </g>
+  </g>
+
+  </g>
+</svg>

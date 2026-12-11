@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookmarksModal } from './components/BookmarksModal';
 import { BookSpread } from './components/BookSpread';
+import { ChronicleModal } from './components/ChronicleModal';
 import type { PendingStatCheckState } from './components/ParagraphView';
 import { TitlePage } from './components/TitlePage';
 import {
@@ -28,6 +29,8 @@ import type {
   BookmarkSlotIndex,
   DiceLogEntry,
   GameState,
+  HeroEquipmentSlots,
+  HeroOriginId,
   HeroStats,
   InventoryItem,
   ParagraphChoice,
@@ -35,36 +38,66 @@ import type {
   StoryParagraph,
 } from './types/game';
 import {
+  applyChoiceGoldConsumption,
+  applyChoiceItemConsumption,
   applyCombatScrollRound,
   applyLuckInCombat,
   applyParagraphEffects,
+  attemptFleeCombat,
+  buildCombatDefeatNecrologue,
+  canSelectChoice,
+  clearAutosave,
   consumeProvision,
+  countBookUniqueWorldAnchors,
+  createDefaultEquippedGear,
+  createEmptyAdventureMetrics,
+  createEmptyChronicleMemory,
   createInitialGameState,
+  DEFAULT_QUEST_PRESETS,
   deleteBookmarkSlot,
+  deriveBookTitleFromTheme,
   evaluateParagraphIllustrationSchedule,
+  formatDiarySummary,
+  hasClue,
+  HERO_ORIGINS,
   initCombatState,
   loadAutosave,
   loadBookmarks,
   loadBookmarkSlot,
+  MIN_PARAGRAPHS_FOR_VICTORY,
   pickNextBuiltinEngraving,
+  recordUsedClue,
+  rerollLastCombatRound,
+  rerollSkillOrLuckCheck,
   resolveCombatRound,
+  resolveOutcomeEngraving,
+  resolveOutcomeEngravingKind,
+  resolveOutcomeEngravingTheme,
   resolveStoryAct,
+  rollInitialHeroStats,
   rollNextIllustrationInterval,
   saveAutosave,
   saveBookmarkSlot,
   testLuck,
   testSkill,
+  updateBookmarkSlotTitle,
   updateParagraphsSinceLastCombat,
 } from './utils/gameEngine';
 import {
-  type EinkFontSize,
+  getOfflineBookById,
+  getOfflineBookParagraph,
+  isRegisteredOfflineBookPassport,
+} from './data/offlineBooks/registry';
+import { getOfflineFallbackParagraph } from './utils/offlineChapters';
+import {
+  cycleEinkFontSize,
+  getOpenEinkModalStack,
   loadEinkFontSize,
+  popEinkModalHistoryState,
   pushEinkModalHistoryState,
-  registerEinkHardwareKeys,
   saveEinkFontSize,
   stepEinkFontSize,
 } from './utils/einkHardwareKeys';
-import { getOfflineFallbackParagraph } from './utils/offlineChapters';
 
 interface RetryTurnRequest {
   readonly baseState: GameState;
@@ -103,14 +136,7 @@ export default function App() {
     () => loadBookmarks(),
   );
   const [isBookmarksOpen, setIsBookmarksOpen] = useState<boolean>(false);
-  const [isAdventurerSheetOpen, setIsAdventurerSheetOpen] =
-    useState<boolean>(false);
-  const [inspectedQuest, setInspectedQuest] = useState<QuestPassport | null>(
-    null,
-  );
-  const [fontSizePx, setFontSizePx] = useState<EinkFontSize>(() =>
-    loadEinkFontSize(),
-  );
+  const [isChronicleOpen, setIsChronicleOpen] = useState<boolean>(false);
 
   const [isLoadingParagraph, setIsLoadingParagraph] = useState<boolean>(false);
   const [isGeneratingIllustration, setIsGeneratingIllustration] =
@@ -123,98 +149,47 @@ export default function App() {
   const [pendingStatCheck, setPendingStatCheck] =
     useState<PendingStatCheckState | null>(null);
   const [hasApiKey, setHasApiKey] = useState<boolean>(false);
+  const [fontSizePx, setFontSizePx] = useState<number>(() =>
+    loadEinkFontSize(),
+  );
 
   const latestGameStateRef = useRef<GameState>(gameState);
+  const latestIllustrationRequestIdRef = useRef<number>(0);
   useEffect(() => {
     latestGameStateRef.current = gameState;
   }, [gameState]);
 
-  const scrollToTopInstant = () => {
-    if (typeof window !== 'undefined') {
-      window.scrollTo({ top: 0, behavior: 'instant' });
-    }
-    if (typeof document !== 'undefined') {
-      document.documentElement.scrollTop = 0;
-      document.body.scrollTop = 0;
-      document
-        .querySelectorAll<HTMLElement>('[data-eink-scroll-container="true"]')
-        .forEach((el) => {
-          el.scrollTop = 0;
-        });
-    }
-  };
-
   useEffect(() => {
-    scrollToTopInstant();
-  }, [
-    gameState.phase,
-    gameState.currentParagraph?.number,
-    gameState.history.length,
-    Boolean(gameState.combat),
-  ]);
-
-  const modalStateRef = useRef({
-    isBookmarksOpen,
-    isAdventurerSheetOpen,
-    hasInspectedQuest: Boolean(inspectedQuest),
-  });
-  useEffect(() => {
-    modalStateRef.current = {
-      isBookmarksOpen,
-      isAdventurerSheetOpen,
-      hasInspectedQuest: Boolean(inspectedQuest),
-    };
-  }, [isBookmarksOpen, isAdventurerSheetOpen, inspectedQuest]);
-
-  // Глобальный контроллер 3 физических кнопок ONYX BOOX Darwin X (Задачи T080, T083)
-  useEffect(() => {
-    return registerEinkHardwareKeys({
-      isAnyModalOpen: () =>
-        modalStateRef.current.isBookmarksOpen ||
-        modalStateRef.current.isAdventurerSheetOpen ||
-        modalStateRef.current.hasInspectedQuest,
-      onCloseTopModal: () => {
-        if (modalStateRef.current.isBookmarksOpen) {
-          setIsBookmarksOpen(false);
-          return;
-        }
-        if (modalStateRef.current.isAdventurerSheetOpen) {
-          setIsAdventurerSheetOpen(false);
-          return;
-        }
-        if (modalStateRef.current.hasInspectedQuest) {
-          setInspectedQuest(null);
-        }
-      },
-    });
-  }, []);
-
-  const handleOpenBookmarks = () => {
+    if (!isBookmarksOpen) return;
     pushEinkModalHistoryState('bookmarks');
-    setIsBookmarksOpen(true);
-  };
+    return () => {
+      popEinkModalHistoryState('bookmarks');
+    };
+  }, [isBookmarksOpen]);
 
-  const handleOpenAdventurerSheet = () => {
-    pushEinkModalHistoryState('adventurer-sheet');
-    setIsAdventurerSheetOpen(true);
-  };
+  useEffect(() => {
+    if (!isChronicleOpen) return;
+    pushEinkModalHistoryState('chronicle');
+    return () => {
+      popEinkModalHistoryState('chronicle');
+    };
+  }, [isChronicleOpen]);
 
-  const handleInspectQuestChange = (quest: QuestPassport | null) => {
-    if (quest) {
-      pushEinkModalHistoryState('book-in-hands');
-    }
-    setInspectedQuest(quest);
-  };
-
-  const handleChangeFontSize = (nextSize: EinkFontSize) => {
-    const saved = saveEinkFontSize(nextSize);
-    setFontSizePx(saved);
-  };
-
-  const handleCycleFontSize = () => {
-    const nextSize = stepEinkFontSize(fontSizePx, 'cycle');
-    handleChangeFontSize(nextSize);
-  };
+  useEffect(() => {
+    const handlePopState = () => {
+      const stack = getOpenEinkModalStack();
+      const top = stack[stack.length - 1];
+      if (top === 'chronicle') {
+        setIsChronicleOpen(false);
+      } else if (top === 'bookmarks') {
+        setIsBookmarksOpen(false);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, []);
 
   useEffect(() => {
     // Защита от выгрузки фоновой вкладки на Android (Задача T060):
@@ -251,6 +226,62 @@ export default function App() {
     return unsubscribe;
   }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') !== '1') return;
+    const existing = loadAutosave();
+    if (existing?.currentParagraph) {
+      setGameState((prev) => ({
+        ...prev,
+        phase: prev.phase === 'title' ? 'reading' : prev.phase,
+      }));
+      return;
+    }
+
+    const requestedOriginRaw = params.get('origin');
+    const originId: HeroOriginId =
+      requestedOriginRaw && requestedOriginRaw in HERO_ORIGINS
+        ? (requestedOriginRaw as HeroOriginId)
+        : 'duelist';
+    const rolled = rollInitialHeroStats(undefined, originId);
+    const initialState: GameState = {
+      ...createInitialGameState(DEFAULT_QUEST_PRESETS[0], undefined, rolled.origin),
+      hero: rolled.hero,
+      inventory: rolled.inventory,
+      diceLog: [
+        createDiceLogEntry({
+          label: `Создание персонажа (${HERO_ORIGINS[rolled.origin].shortLabel})`,
+          dice: [rolled.hero.skill.max - 6],
+          modifier: 6,
+          total: rolled.hero.skill.max,
+          outcome: `Мастерство ${rolled.hero.skill.max}, Выносливость ${rolled.hero.stamina.max}, Удача ${rolled.hero.luck.max}`,
+        }),
+      ],
+    };
+    const firstParagraph = getOfflineFallbackParagraph(1, initialState);
+    const readingState = applyParagraphEffects(
+      {
+        ...initialState,
+        phase: 'reading',
+        currentParagraph: firstParagraph,
+        updatedAt: new Date().toISOString(),
+      },
+      firstParagraph.effects,
+    );
+    saveAutosave(readingState);
+    setSavedAutosave(readingState);
+    setGameState(readingState);
+  }, []);
+
+  const handleCycleFontSize = () => {
+    setFontSizePx((prev) => saveEinkFontSize(cycleEinkFontSize(prev)));
+  };
+
+  const handleStepFontSize = (delta: -1 | 1) => {
+    setFontSizePx((prev) => saveEinkFontSize(stepEinkFontSize(prev, delta)));
+  };
+
   const persistGameState = (nextState: GameState) => {
     setGameState(nextState);
     if (nextState.currentParagraph) {
@@ -270,18 +301,30 @@ export default function App() {
     questPassport: QuestPassport,
     forceRefresh: boolean = false,
   ) => {
+    if (isRegisteredOfflineBookPassport(questPassport)) {
+      return;
+    }
+
     if (!forceRefresh && targetParagraph.illustrationUrl) {
       return;
     }
 
+    const requestId = latestIllustrationRequestIdRef.current + 1;
+    latestIllustrationRequestIdRef.current = requestId;
     setIsGeneratingIllustration(true);
     try {
-      const readyKey = await checkHasSelectedApiKey();
-      const aiIllustrationUrl = readyKey
-        ? await generateParagraphIllustration(targetParagraph, questPassport, {
-            forceRefresh,
-          })
-        : null;
+      const aiIllustrationUrl = await generateParagraphIllustration(
+        targetParagraph,
+        questPassport,
+        {
+          forceRefresh,
+          allowPollinationsWithoutKey: true,
+        },
+      );
+
+      if (latestIllustrationRequestIdRef.current !== requestId) {
+        return;
+      }
 
       setGameState((prev) => {
         if (
@@ -305,6 +348,28 @@ export default function App() {
           return updated;
         }
 
+        const visitedCount = prev.history.length + 1;
+        const outcomeKind = resolveOutcomeEngravingKind(prev.currentParagraph, {
+          visitedCount,
+        });
+        if (outcomeKind) {
+          const outcomeEngraving = resolveOutcomeEngraving(
+            outcomeKind,
+            resolveOutcomeEngravingTheme(prev.questPassport),
+          );
+          const updatedWithOutcome: GameState = {
+            ...prev,
+            currentParagraph: {
+              ...prev.currentParagraph,
+              illustrationUrl: outcomeEngraving.url,
+            },
+            updatedAt: new Date().toISOString(),
+          };
+          saveAutosave(updatedWithOutcome);
+          setSavedAutosave(updatedWithOutcome);
+          return updatedWithOutcome;
+        }
+
         const fallbackEngraving = pickNextBuiltinEngraving(
           prev.currentParagraph,
           prev.usedEngravingIds ?? [],
@@ -323,7 +388,9 @@ export default function App() {
         return updatedWithFallback;
       });
     } finally {
-      setIsGeneratingIllustration(false);
+      if (latestIllustrationRequestIdRef.current === requestId) {
+        setIsGeneratingIllustration(false);
+      }
     }
   };
 
@@ -335,13 +402,14 @@ export default function App() {
     paragraph: StoryParagraph,
     chosenActionText: string,
   ) => {
+
     const previousParagraph = baseState.currentParagraph;
     const nextHistory = previousParagraph
       ? [
           ...baseState.history,
           {
             number: previousParagraph.number,
-            summary: previousParagraph.content[0]?.slice(0, 140) ?? '',
+            summary: formatDiarySummary(previousParagraph.content[0] ?? ''),
             choiceMade: chosenActionText,
           },
         ]
@@ -362,6 +430,7 @@ export default function App() {
     const schedule = evaluateParagraphIllustrationSchedule({
       paragraphNumber: paragraph.number,
       isFirstParagraph,
+      isEnding: paragraph.isEnding,
       currentStepsRemaining: baseState.stepsUntilNextIllustration,
       previousAct,
       nextAct,
@@ -369,7 +438,11 @@ export default function App() {
       nextVisitedCount,
     });
 
-    const paragraphForCommit: StoryParagraph =
+    const isOfflineFullBook = isRegisteredOfflineBookPassport(
+      baseState.questPassport,
+    );
+    let nextUsedEngravingIds = baseState.usedEngravingIds;
+    let paragraphForCommit: StoryParagraph =
       schedule.actTransition !== null
         ? {
             ...paragraph,
@@ -393,13 +466,74 @@ export default function App() {
       stepsUntilNextIllustration: schedule.nextStepsRemaining,
       currentAct: nextAct,
       paragraphsSinceLastCombat: nextParagraphsSinceLastCombat,
+      usedEngravingIds: nextUsedEngravingIds,
       updatedAt: new Date().toISOString(),
     };
 
-    const stateAfterEffects = applyParagraphEffects(
+    let stateAfterEffects = applyParagraphEffects(
       stateWithParagraph,
       paragraphForCommit.effects,
     );
+
+    // Если Выносливость упала до 0 от ловушки или эффекта не боевого параграфа — переводим его в оформленный финал-ловушку
+    if (
+      stateAfterEffects.hero.stamina.current <= 0 &&
+      !paragraphForCommit.isEnding
+    ) {
+      paragraphForCommit = {
+        ...paragraphForCommit,
+        isEnding: 'defeat',
+        endingCause:
+          nextVisitedCount < MIN_PARAGRAPHS_FOR_VICTORY ? 'trap' : 'defeat',
+        choices: [],
+      };
+    }
+
+    const outcomeKind = resolveOutcomeEngravingKind(paragraphForCommit, {
+      visitedCount: nextVisitedCount,
+    });
+
+    const shouldAttachIllustration =
+      isOfflineFullBook ||
+      schedule.shouldGenerate ||
+      Boolean(paragraphForCommit.isEnding);
+    const isBrowserOffline =
+      typeof navigator !== 'undefined' && navigator.onLine === false;
+
+    if (isOfflineFullBook || (shouldAttachIllustration && isBrowserOffline)) {
+      if (outcomeKind && !paragraphForCommit.illustrationUrl) {
+        paragraphForCommit = {
+          ...paragraphForCommit,
+          illustrationUrl: resolveOutcomeEngraving(
+            outcomeKind,
+            resolveOutcomeEngravingTheme(baseState.questPassport),
+          ).url,
+        };
+      } else if (
+        (schedule.shouldGenerate || isBrowserOffline) &&
+        !paragraphForCommit.illustrationUrl
+      ) {
+        const localEngraving = pickNextBuiltinEngraving(
+          paragraphForCommit,
+          baseState.usedEngravingIds ?? [],
+        );
+        paragraphForCommit = {
+          ...paragraphForCommit,
+          illustrationUrl: localEngraving.url,
+        };
+        nextUsedEngravingIds = localEngraving.nextUsedEngravingIds;
+      }
+    }
+
+    // Сбрасываем предыдущее состояние ожидания гравюры при переходе к новому параграфу
+    latestIllustrationRequestIdRef.current += 1;
+    setIsGeneratingIllustration(false);
+
+    stateAfterEffects = {
+      ...stateAfterEffects,
+      currentParagraph: paragraphForCommit,
+      usedEngravingIds: nextUsedEngravingIds,
+    };
 
     persistGameState(stateAfterEffects);
     setGenerationError(null);
@@ -407,7 +541,12 @@ export default function App() {
     setLastFailedRequest(null);
     setPendingStatCheck(null);
 
-    if (schedule.shouldGenerate) {
+    if (
+      !isOfflineFullBook &&
+      !isBrowserOffline &&
+      !paragraphForCommit.illustrationUrl &&
+      (schedule.shouldGenerate || Boolean(paragraphForCommit.isEnding))
+    ) {
       void triggerParagraphIllustration(
         paragraphForCommit,
         stateAfterEffects.questPassport,
@@ -451,6 +590,17 @@ export default function App() {
     }
   };
 
+  const resolveOfflineParagraphForState = (
+    targetParagraph: number,
+    baseState: GameState,
+  ): StoryParagraph | null => {
+    const offlineBookId =
+      baseState.questPassport.offlineBookId ??
+      (getOfflineBookById(baseState.questPassport.id)?.id || undefined);
+    if (!offlineBookId) return null;
+    return getOfflineBookParagraph(offlineBookId, targetParagraph);
+  };
+
   /**
    * Открывает резервный типографский оттиск страницы, если ключ Gemini не подключён или сеть недоступна.
    */
@@ -460,10 +610,15 @@ export default function App() {
       chosenActionText: 'Открыть первую страницу',
       targetParagraph: 1,
     };
-    const fallbackParagraph = getOfflineFallbackParagraph(
-      targetReq.targetParagraph,
-      targetReq.baseState,
-    );
+    const fallbackParagraph =
+      resolveOfflineParagraphForState(
+        targetReq.targetParagraph,
+        targetReq.baseState,
+      ) ??
+      getOfflineFallbackParagraph(
+        targetReq.targetParagraph,
+        targetReq.baseState,
+      );
     commitGeneratedParagraph(
       targetReq.baseState,
       fallbackParagraph,
@@ -478,9 +633,16 @@ export default function App() {
     questPassport: QuestPassport;
     hero: HeroStats;
     inventory: readonly InventoryItem[];
+    equippedGear?: HeroEquipmentSlots;
+    heroOrigin?: HeroOriginId;
   }) => {
+    const resolvedOrigin: HeroOriginId =
+      params.heroOrigin && params.heroOrigin in HERO_ORIGINS
+        ? params.heroOrigin
+        : 'duelist';
+
     const initialLog: DiceLogEntry = createDiceLogEntry({
-      label: 'Создание персонажа',
+      label: `Создание персонажа (${HERO_ORIGINS[resolvedOrigin].shortLabel})`,
       dice: [params.hero.skill.max - 6],
       modifier: 6,
       total: params.hero.skill.max,
@@ -492,6 +654,7 @@ export default function App() {
       questPassport: params.questPassport,
       hero: params.hero,
       inventory: params.inventory,
+      equippedGear: params.equippedGear ?? createDefaultEquippedGear(),
       currentParagraph: null,
       history: [],
       combat: null,
@@ -501,10 +664,25 @@ export default function App() {
       currentAct: 1,
       paragraphsSinceLastCombat: 0,
       usedEngravingIds: [],
+      chronicleMemory: createEmptyChronicleMemory(),
+      clues: [],
+      heroOrigin: resolvedOrigin,
+      originAbilityUsed: false,
+      adventureMetrics: createEmptyAdventureMetrics(),
       updatedAt: new Date().toISOString(),
     };
 
     setGameState(freshState);
+
+    const fullOfflineStartParagraph = resolveOfflineParagraphForState(1, freshState);
+    if (fullOfflineStartParagraph) {
+      commitGeneratedParagraph(
+        freshState,
+        fullOfflineStartParagraph,
+        'Открыть первую страницу книги (§ 1)',
+      );
+      return;
+    }
 
     const hasConfiguredKey = await checkHasSelectedApiKey();
     setHasApiKey(hasConfiguredKey);
@@ -544,6 +722,10 @@ export default function App() {
    * Обработка клика по гиперссылке выбора в конце параграфа.
    */
   const handleSelectChoice = async (choice: ParagraphChoice) => {
+    if (!canSelectChoice(gameState, choice)) {
+      return;
+    }
+
     if (choice.type === 'combat' && gameState.currentParagraph?.enemy) {
       handleStartCombat();
       return;
@@ -551,7 +733,9 @@ export default function App() {
 
     // Проверка Удачи перед переходом
     if (choice.type === 'luck_check') {
-      const outcome = testLuck(gameState.hero);
+      const outcome = testLuck(gameState.hero, Math.random, {
+        inventory: gameState.inventory,
+      });
       const logEntry = createDiceLogEntry({
         label: 'Проверка Удачи',
         dice: outcome.result.roll,
@@ -565,12 +749,18 @@ export default function App() {
         ? choice.targetParagraph
         : choice.failureTargetParagraph ?? choice.targetParagraph + 11;
 
+      const prevMetrics =
+        gameState.adventureMetrics ?? createEmptyAdventureMetrics();
+
       const updatedState: GameState = {
         ...gameState,
         hero: outcome.hero,
         diceLog: [logEntry, ...gameState.diceLog],
         lastCheckResult: outcome.result,
         paragraphsSinceLastCombat: 0,
+        adventureMetrics: outcome.result.success
+          ? { ...prevMetrics, checksPassed: prevMetrics.checksPassed + 1 }
+          : prevMetrics,
         updatedAt: new Date().toISOString(),
       };
 
@@ -585,7 +775,9 @@ export default function App() {
 
     // Проверка Мастерства перед переходом
     if (choice.type === 'skill_check') {
-      const outcome = testSkill(gameState.hero);
+      const outcome = testSkill(gameState.hero, Math.random, {
+        heroOrigin: gameState.heroOrigin,
+      });
       const logEntry = createDiceLogEntry({
         label: 'Проверка Мастерства',
         dice: outcome.result.roll,
@@ -599,12 +791,18 @@ export default function App() {
         ? choice.targetParagraph
         : choice.failureTargetParagraph ?? choice.targetParagraph + 13;
 
+      const prevMetrics =
+        gameState.adventureMetrics ?? createEmptyAdventureMetrics();
+
       const updatedState: GameState = {
         ...gameState,
         hero: outcome.hero,
         diceLog: [logEntry, ...gameState.diceLog],
         lastCheckResult: outcome.result,
         paragraphsSinceLastCombat: 0,
+        adventureMetrics: outcome.result.success
+          ? { ...prevMetrics, checksPassed: prevMetrics.checksPassed + 1 }
+          : prevMetrics,
         updatedAt: new Date().toISOString(),
       };
 
@@ -617,11 +815,36 @@ export default function App() {
       return;
     }
 
-    // Обычный или предметный переход
+    // Обычный, предметный, уликовый или платный переход
+    const stateAfterItemConsumption = applyChoiceItemConsumption(
+      gameState,
+      choice,
+    );
+    const stateAfterChoiceConsumption = applyChoiceGoldConsumption(
+      stateAfterItemConsumption,
+      choice,
+    );
     const nextBaseState: GameState = {
-      ...gameState,
+      ...stateAfterChoiceConsumption,
+      ...(choice.type === 'clue_required' && choice.requiredClue
+        ? {
+            usedClues: recordUsedClue(
+              stateAfterChoiceConsumption.usedClues,
+              choice.requiredClue,
+            ),
+          }
+        : {}),
       lastCheckResult: null,
     };
+
+    const fullOfflineNextParagraph = resolveOfflineParagraphForState(
+      choice.targetParagraph,
+      nextBaseState,
+    );
+    if (fullOfflineNextParagraph) {
+      commitGeneratedParagraph(nextBaseState, fullOfflineNextParagraph, choice.text);
+      return;
+    }
 
     const hasConfiguredKey = await checkHasSelectedApiKey();
     if (!hasConfiguredKey) {
@@ -641,6 +864,52 @@ export default function App() {
   };
 
   /**
+   * Одноразовый бесплатный переброс проваленной проверки («Счастливчик», T085).
+   */
+  const handleLuckyRerollCheck = () => {
+    if (!pendingStatCheck) return;
+    const checkType = pendingStatCheck.checkResult.type;
+    if (checkType !== 'luck' && checkType !== 'skill') return;
+    const rerolled = rerollSkillOrLuckCheck(gameState, checkType);
+    if (!rerolled) return;
+
+    const { state: stateAfterReroll, outcome } = rerolled;
+    const prevMetrics =
+      stateAfterReroll.adventureMetrics ?? createEmptyAdventureMetrics();
+    const updatedMetrics = outcome.result.success
+      ? { ...prevMetrics, checksPassed: prevMetrics.checksPassed + 1 }
+      : prevMetrics;
+
+    const destinationParagraph = outcome.result.success
+      ? pendingStatCheck.choice.targetParagraph
+      : pendingStatCheck.choice.failureTargetParagraph ??
+        pendingStatCheck.choice.targetParagraph +
+          (outcome.result.type === 'luck' ? 11 : 13);
+
+    const rerollLog = createDiceLogEntry({
+      label: `Переброс (Счастливчик): ${
+        outcome.result.type === 'luck' ? 'Удача' : 'Мастерство'
+      }`,
+      dice: outcome.result.roll,
+      total: outcome.result.rollTotal,
+      outcome: outcome.result.success
+        ? `Успех (${outcome.result.rollTotal} ≤ ${outcome.result.targetValue})`
+        : `Провал (${outcome.result.rollTotal} > ${outcome.result.targetValue})`,
+    });
+
+    persistGameState({
+      ...stateAfterReroll,
+      diceLog: [rerollLog, ...gameState.diceLog],
+      adventureMetrics: updatedMetrics,
+    });
+    setPendingStatCheck({
+      choice: pendingStatCheck.choice,
+      checkResult: outcome.result,
+      destinationParagraph,
+    });
+  };
+
+  /**
    * Подтверждение перехода после броска на Удачу или Мастерство.
    */
   const handleConfirmPendingStatCheck = async () => {
@@ -648,18 +917,54 @@ export default function App() {
     const { choice, checkResult, destinationParagraph } = pendingStatCheck;
     setPendingStatCheck(null);
 
+    const baseStateAfterItemConsumption = applyChoiceItemConsumption(
+      gameState,
+      choice,
+    );
+    const baseStateAfterGold = applyChoiceGoldConsumption(
+      baseStateAfterItemConsumption,
+      choice,
+    );
+    const baseStateAfterChoiceConsumption: GameState =
+      choice.type === 'clue_required' && choice.requiredClue
+        ? {
+            ...baseStateAfterGold,
+            usedClues: recordUsedClue(
+              baseStateAfterGold.usedClues,
+              choice.requiredClue,
+            ),
+          }
+        : baseStateAfterGold;
+
+    const fullOfflineCheckParagraph = resolveOfflineParagraphForState(
+      destinationParagraph,
+      baseStateAfterChoiceConsumption,
+    );
+    if (fullOfflineCheckParagraph) {
+      commitGeneratedParagraph(
+        baseStateAfterChoiceConsumption,
+        fullOfflineCheckParagraph,
+        choice.text,
+      );
+      return;
+    }
+
     const hasConfiguredKey = await checkHasSelectedApiKey();
     if (!hasConfiguredKey) {
       const nextOfflineParagraph = getOfflineFallbackParagraph(
         destinationParagraph,
-        gameState,
+        baseStateAfterChoiceConsumption,
       );
-      commitGeneratedParagraph(gameState, nextOfflineParagraph, choice.text);
+      commitGeneratedParagraph(
+        baseStateAfterChoiceConsumption,
+        nextOfflineParagraph,
+        choice.text,
+      );
       return;
     }
 
     await executeParagraphRequest({
-      baseState: gameState,
+      baseState: baseStateAfterChoiceConsumption,
       chosenActionText: choice.text,
       targetParagraph: destinationParagraph,
       diceOutcome: checkResult.details,
@@ -688,27 +993,95 @@ export default function App() {
   };
 
   /**
-   * Проведение одного раунда боя в «Листе схватки».
+   * Проведение одного раунда боя в «Листе схватки» с учётом черт врагов и экипировки.
    */
   const handleResolveCombatRound = () => {
     if (!gameState.combat) return;
-    const resolution = resolveCombatRound(gameState.hero, gameState.combat);
+    const resolution = resolveCombatRound(
+      gameState.hero,
+      gameState.combat,
+      Math.random,
+      {
+        inventory: gameState.inventory,
+        heroOrigin: gameState.heroOrigin,
+        equippedGear: gameState.equippedGear,
+        clues: gameState.clues,
+      },
+    );
+
+    const weaknessClue = gameState.combat.enemy.weaknessClue?.trim();
+    const clueVulnerabilityBonus =
+      weaknessClue && hasClue(gameState.clues ?? [], weaknessClue) ? 1 : 0;
 
     const heroLog = createDiceLogEntry({
       label: `Бой Р${resolution.roundResult.round}: Ваш удар`,
       dice: resolution.roundResult.heroRoll,
-      modifier: gameState.hero.skill.current,
+      modifier:
+        resolution.roundResult.heroAttackStrength -
+        (resolution.roundResult.heroRoll[0] + resolution.roundResult.heroRoll[1]),
       total: resolution.roundResult.heroAttackStrength,
       outcome: resolution.roundResult.summary,
     });
 
-    persistGameState({
+    const prevMetrics =
+      gameState.adventureMetrics ?? createEmptyAdventureMetrics();
+    const nextMetrics =
+      resolution.combat.status === 'victory' && gameState.combat.status !== 'victory'
+        ? { ...prevMetrics, enemiesDefeated: prevMetrics.enemiesDefeated + 1 }
+        : prevMetrics;
+
+    const finalizeCombatDefeatIfNeeded = (candidateState: GameState): GameState => {
+      if (!candidateState.combat || candidateState.combat.status !== 'defeat') {
+        return candidateState;
+      }
+      const isOfflineFullBook = isRegisteredOfflineBookPassport(
+        candidateState.questPassport,
+      );
+      const necrologue = buildCombatDefeatNecrologue(
+        candidateState.combat,
+        candidateState.currentParagraph?.number ?? 1,
+        isOfflineFullBook
+          ? {
+              illustrationUrl: resolveOutcomeEngraving(
+                'combat_defeat',
+                resolveOutcomeEngravingTheme(candidateState.questPassport),
+              ).url,
+            }
+          : undefined,
+      );
+      return {
+        ...candidateState,
+        phase: 'gameover',
+        currentParagraph: necrologue,
+      };
+    };
+
+    const nextState = finalizeCombatDefeatIfNeeded({
       ...gameState,
+      phase: resolution.combat.status === 'defeat' ? 'gameover' : gameState.phase,
       hero: resolution.hero,
       combat: resolution.combat,
+      ...(clueVulnerabilityBonus > 0 && resolution.combat.status === 'victory'
+        ? { usedClues: recordUsedClue(gameState.usedClues, weaknessClue) }
+        : {}),
       diceLog: [heroLog, ...gameState.diceLog],
+      adventureMetrics: nextMetrics,
       updatedAt: new Date().toISOString(),
     });
+
+    persistGameState(nextState);
+
+    if (
+      nextState.combat?.status === 'defeat' &&
+      nextState.currentParagraph &&
+      !isRegisteredOfflineBookPassport(nextState.questPassport)
+    ) {
+      void triggerParagraphIllustration(
+        nextState.currentParagraph,
+        nextState.questPassport,
+        false,
+      );
+    }
   };
 
   /**
@@ -716,7 +1089,12 @@ export default function App() {
    */
   const handleTestLuckInCombat = () => {
     if (!gameState.combat) return;
-    const resolution = applyLuckInCombat(gameState.hero, gameState.combat);
+    const resolution = applyLuckInCombat(
+      gameState.hero,
+      gameState.combat,
+      Math.random,
+      { inventory: gameState.inventory },
+    );
 
     const luckLog = createDiceLogEntry({
       label: `Бой Р${resolution.roundResult.round}: Удача в бою`,
@@ -728,13 +1106,194 @@ export default function App() {
         : 'Удача в бою: ПРОВАЛ',
     });
 
-    persistGameState({
+    const prevMetrics =
+      gameState.adventureMetrics ?? createEmptyAdventureMetrics();
+    const nextMetrics =
+      resolution.combat.status === 'victory' && gameState.combat.status !== 'victory'
+        ? { ...prevMetrics, enemiesDefeated: prevMetrics.enemiesDefeated + 1 }
+        : prevMetrics;
+
+    const isOfflineFullBook = isRegisteredOfflineBookPassport(
+      gameState.questPassport,
+    );
+    const defeatedParagraph =
+      resolution.combat.status === 'defeat'
+        ? buildCombatDefeatNecrologue(
+            resolution.combat,
+            gameState.currentParagraph?.number ?? 1,
+            isOfflineFullBook
+              ? {
+                  illustrationUrl: resolveOutcomeEngraving(
+                    'combat_defeat',
+                    resolveOutcomeEngravingTheme(gameState.questPassport),
+                  ).url,
+                }
+              : undefined,
+          )
+        : gameState.currentParagraph;
+
+    const luckWeaknessClue = gameState.combat.enemy.weaknessClue?.trim();
+    const luckUsedWeakness =
+      Boolean(luckWeaknessClue) &&
+      hasClue(gameState.clues ?? [], luckWeaknessClue!) &&
+      resolution.combat.status === 'victory';
+
+    const nextState: GameState = {
       ...gameState,
+      phase: resolution.combat.status === 'defeat' ? 'gameover' : gameState.phase,
+      currentParagraph: defeatedParagraph,
       hero: resolution.hero,
       combat: resolution.combat,
+      ...(luckUsedWeakness
+        ? { usedClues: recordUsedClue(gameState.usedClues, luckWeaknessClue) }
+        : {}),
       diceLog: [luckLog, ...gameState.diceLog],
+      adventureMetrics: nextMetrics,
       updatedAt: new Date().toISOString(),
+    };
+
+    persistGameState(nextState);
+
+    if (
+      resolution.combat.status === 'defeat' &&
+      defeatedParagraph &&
+      !isOfflineFullBook
+    ) {
+      void triggerParagraphIllustration(
+        defeatedParagraph,
+        nextState.questPassport,
+        false,
+      );
+    }
+  };
+
+  /**
+   * Одноразовый переброс последнего раунда схватки для «Счастливчика» (T085).
+   */
+  const handleLuckyRerollCombat = () => {
+    const rerolled = rerollLastCombatRound(gameState);
+    if (!rerolled) return;
+
+    const { state: stateAfterReroll, resolution } = rerolled;
+    const weaknessClue = stateAfterReroll.combat?.enemy.weaknessClue?.trim();
+    const clueVulnerabilityBonus =
+      weaknessClue && hasClue(stateAfterReroll.clues ?? [], weaknessClue) ? 1 : 0;
+
+    const rerollLog = createDiceLogEntry({
+      label: `Переброс раунда Р${resolution.roundResult.round} (Счастливчик)`,
+      dice: resolution.roundResult.heroRoll,
+      modifier:
+        resolution.roundResult.heroAttackStrength -
+        (resolution.roundResult.heroRoll[0] + resolution.roundResult.heroRoll[1]),
+      total: resolution.roundResult.heroAttackStrength,
+      outcome: resolution.roundResult.summary,
     });
+
+    const prevMetrics =
+      stateAfterReroll.adventureMetrics ?? createEmptyAdventureMetrics();
+    const nextMetrics =
+      resolution.combat.status === 'victory'
+        ? { ...prevMetrics, enemiesDefeated: prevMetrics.enemiesDefeated + 1 }
+        : prevMetrics;
+
+    const isOfflineFullBook = isRegisteredOfflineBookPassport(
+      stateAfterReroll.questPassport,
+    );
+    const defeatedParagraph =
+      resolution.combat.status === 'defeat'
+        ? buildCombatDefeatNecrologue(
+            resolution.combat,
+            stateAfterReroll.currentParagraph?.number ?? 1,
+            isOfflineFullBook
+              ? {
+                  illustrationUrl: resolveOutcomeEngraving(
+                    'combat_defeat',
+                    resolveOutcomeEngravingTheme(stateAfterReroll.questPassport),
+                  ).url,
+                }
+              : undefined,
+          )
+        : stateAfterReroll.currentParagraph;
+
+    const nextState: GameState = {
+      ...stateAfterReroll,
+      currentParagraph: defeatedParagraph,
+      ...(clueVulnerabilityBonus > 0 && resolution.combat.status === 'victory'
+        ? { usedClues: recordUsedClue(stateAfterReroll.usedClues, weaknessClue) }
+        : {}),
+      diceLog: [rerollLog, ...gameState.diceLog],
+      adventureMetrics: nextMetrics,
+    };
+
+    persistGameState(nextState);
+
+    if (
+      resolution.combat.status === 'defeat' &&
+      defeatedParagraph &&
+      !isOfflineFullBook
+    ) {
+      void triggerParagraphIllustration(
+        defeatedParagraph,
+        nextState.questPassport,
+        false,
+      );
+    }
+  };
+
+  /**
+   * Отступление из схватки (-2 Выносливости, T085).
+   */
+  const handleFleeCombat = () => {
+    const nextState = attemptFleeCombat(gameState);
+    if (nextState === gameState || !nextState.combat) return;
+
+    const lastRound = nextState.combat.history[nextState.combat.history.length - 1];
+    const fleeLog = createDiceLogEntry({
+      label: `Бой Р${nextState.combat.round}: Отступление`,
+      dice: [1, 1],
+      modifier: 0,
+      total: nextState.hero.stamina.current,
+      outcome: lastRound?.summary ?? 'Герой отступил из схватки (−2 Выносливости)',
+    });
+
+    const isOfflineFullBook = isRegisteredOfflineBookPassport(
+      nextState.questPassport,
+    );
+    const defeatedParagraph =
+      nextState.combat.status === 'defeat'
+        ? buildCombatDefeatNecrologue(
+            nextState.combat,
+            nextState.currentParagraph?.number ?? 1,
+            isOfflineFullBook
+              ? {
+                  illustrationUrl: resolveOutcomeEngraving(
+                    'combat_defeat',
+                    resolveOutcomeEngravingTheme(nextState.questPassport),
+                  ).url,
+                }
+              : undefined,
+          )
+        : nextState.currentParagraph;
+
+    const finalizedState: GameState = {
+      ...nextState,
+      currentParagraph: defeatedParagraph,
+      diceLog: [fleeLog, ...gameState.diceLog],
+    };
+
+    persistGameState(finalizedState);
+
+    if (
+      nextState.combat.status === 'defeat' &&
+      defeatedParagraph &&
+      !isOfflineFullBook
+    ) {
+      void triggerParagraphIllustration(
+        defeatedParagraph,
+        finalizedState.questPassport,
+        false,
+      );
+    }
   };
 
   /**
@@ -758,9 +1317,26 @@ export default function App() {
       outcome: lastRound?.summary ?? `Применён «${scrollName}»`,
     });
 
+    const prevMetrics =
+      nextState.adventureMetrics ?? createEmptyAdventureMetrics();
+    const nextMetrics =
+      nextState.combat.status === 'victory'
+        ? { ...prevMetrics, enemiesDefeated: prevMetrics.enemiesDefeated + 1 }
+        : prevMetrics;
+
+    const scrollWeaknessClue = nextState.combat.enemy.weaknessClue?.trim();
+    const scrollUsedWeakness =
+      Boolean(scrollWeaknessClue) &&
+      hasClue(nextState.clues ?? [], scrollWeaknessClue!) &&
+      nextState.combat.status === 'victory';
+
     persistGameState({
       ...nextState,
+      ...(scrollUsedWeakness
+        ? { usedClues: recordUsedClue(nextState.usedClues, scrollWeaknessClue) }
+        : {}),
       diceLog: [scrollLog, ...nextState.diceLog],
+      adventureMetrics: nextMetrics,
       updatedAt: new Date().toISOString(),
     });
   };
@@ -779,6 +1355,19 @@ export default function App() {
     };
 
     const actionText = `Победа над противником «${enemyName}» и переход к § ${targetParagraph}`;
+
+    const fullOfflineVictoryParagraph = resolveOfflineParagraphForState(
+      targetParagraph,
+      baseStateAfterVictory,
+    );
+    if (fullOfflineVictoryParagraph) {
+      commitGeneratedParagraph(
+        baseStateAfterVictory,
+        fullOfflineVictoryParagraph,
+        actionText,
+      );
+      return;
+    }
 
     const hasConfiguredKey = await checkHasSelectedApiKey();
     if (!hasConfiguredKey) {
@@ -799,6 +1388,56 @@ export default function App() {
       chosenActionText: actionText,
       targetParagraph,
       diceOutcome: `Враг «${enemyName}» повержен в честном поединке. Остаток Выносливости героя: ${gameState.hero.stamina.current}/${gameState.hero.stamina.max}.`,
+    });
+  };
+
+  /**
+   * Переход к следующему параграфу после тактического отступления из схватки.
+   */
+  const handleProceedAfterFlee = async (targetParagraph: number) => {
+    const enemyName = gameState.combat?.enemy.name ?? 'Противник';
+    const baseStateAfterFlee: GameState = {
+      ...gameState,
+      phase: 'reading',
+      combat: null,
+      lastCheckResult: null,
+      paragraphsSinceLastCombat: 0,
+    };
+
+    const actionText = `Тактическое отступление от противника «${enemyName}» к § ${targetParagraph}`;
+
+    const fullOfflineFleeParagraph = resolveOfflineParagraphForState(
+      targetParagraph,
+      baseStateAfterFlee,
+    );
+    if (fullOfflineFleeParagraph) {
+      commitGeneratedParagraph(
+        baseStateAfterFlee,
+        fullOfflineFleeParagraph,
+        actionText,
+      );
+      return;
+    }
+
+    const hasConfiguredKey = await checkHasSelectedApiKey();
+    if (!hasConfiguredKey) {
+      const nextOfflineParagraph = getOfflineFallbackParagraph(
+        targetParagraph,
+        baseStateAfterFlee,
+      );
+      commitGeneratedParagraph(
+        baseStateAfterFlee,
+        nextOfflineParagraph,
+        actionText,
+      );
+      return;
+    }
+
+    await executeParagraphRequest({
+      baseState: baseStateAfterFlee,
+      chosenActionText: actionText,
+      targetParagraph,
+      diceOutcome: `Герой разорвал дистанцию и отступил от «${enemyName}» (−2 Выносливости). Остаток Выносливости: ${gameState.hero.stamina.current}/${gameState.hero.stamina.max}.`,
     });
   };
 
@@ -838,13 +1477,22 @@ export default function App() {
   };
 
   /**
-   * Управление 3 слотами закладок и импортом .json.
+   * Управление 3 слотами закладок, автозакладкой и импортом .json.
    */
   const handleSaveBookmarkSlot = (
     slotIndex: BookmarkSlotIndex,
     title: string,
+    sourceState: GameState = gameState,
   ) => {
-    const updatedSlots = saveBookmarkSlot(slotIndex, title, gameState);
+    const updatedSlots = saveBookmarkSlot(slotIndex, title, sourceState);
+    setBookmarks(updatedSlots);
+  };
+
+  const handleUpdateBookmarkTitle = (
+    slotIndex: BookmarkSlotIndex,
+    title: string,
+  ) => {
+    const updatedSlots = updateBookmarkSlotTitle(slotIndex, title);
     setBookmarks(updatedSlots);
   };
 
@@ -866,6 +1514,14 @@ export default function App() {
     setBookmarks(updatedSlots);
   };
 
+  const handleClearAutosave = () => {
+    clearAutosave();
+    setSavedAutosave(null);
+    if (gameState.phase === 'title') {
+      setGameState(createInitialGameState());
+    }
+  };
+
   const handleImportState = (importedState: GameState) => {
     const restored: GameState = {
       ...importedState,
@@ -882,17 +1538,34 @@ export default function App() {
 
   const isOnTitlePage =
     gameState.phase === 'title' || !gameState.currentParagraph;
+  const filledBookmarksCount = bookmarks.filter(Boolean).length;
+
+  const activeOfflineBook = isRegisteredOfflineBookPassport(gameState.questPassport)
+    ? getOfflineBookById(gameState.questPassport.offlineBookId ?? gameState.questPassport.id)
+    : undefined;
+  const totalWorldAnchors = activeOfflineBook
+    ? countBookUniqueWorldAnchors(activeOfflineBook)
+    : undefined;
+  const isBookCompleted = Boolean(
+    gameState.currentParagraph?.isEnding ||
+      gameState.phase === 'gameover' ||
+      gameState.hero.stamina.current <= 0,
+  );
 
   return (
     <>
       {isOnTitlePage ? (
         <TitlePage
           savedGame={savedAutosave}
+          bookmarksCount={filledBookmarksCount}
+          bookmarkPresence={[
+            Boolean(bookmarks[0]),
+            Boolean(bookmarks[1]),
+            Boolean(bookmarks[2]),
+          ]}
           isGeneratingFirstPage={isLoadingParagraph}
           generationError={generationError}
           requiresKeyReselection={requiresKeyReselection}
-          inspectedQuest={inspectedQuest}
-          onInspectQuestChange={handleInspectQuestChange}
           onApiKeyStatusChange={(connected) => {
             setHasApiKey(connected);
             if (connected) {
@@ -902,13 +1575,16 @@ export default function App() {
           }}
           onStartNewGame={handleStartNewGame}
           onContinueSavedGame={handleContinueSavedGame}
+          onClearAutosave={handleClearAutosave}
           onRetryFirstPage={lastFailedRequest ? handleRetryGeneration : undefined}
           onUseOfflineFallbackFirstPage={handleUseOfflineFallbackParagraph}
-          onOpenBookmarks={handleOpenBookmarks}
+          onOpenBookmarks={() => setIsBookmarksOpen(true)}
         />
       ) : (
         <BookSpread
           gameState={gameState}
+          totalWorldAnchors={totalWorldAnchors}
+          bookmarksCount={filledBookmarksCount}
           isLoadingNextParagraph={isLoadingParagraph}
           isGeneratingIllustration={isGeneratingIllustration}
           generationError={generationError}
@@ -916,25 +1592,27 @@ export default function App() {
           pendingStatCheck={pendingStatCheck}
           hasApiKey={hasApiKey}
           fontSizePx={fontSizePx}
-          isAdventurerSheetOpen={isAdventurerSheetOpen}
-          onOpenAdventurerSheet={handleOpenAdventurerSheet}
-          onCloseAdventurerSheet={() => setIsAdventurerSheetOpen(false)}
+          hasOpenExternalModal={isBookmarksOpen || isChronicleOpen}
           onCycleFontSize={handleCycleFontSize}
-          onChangeFontSize={handleChangeFontSize}
+          onStepFontSize={handleStepFontSize}
           onSelectChoice={handleSelectChoice}
           onConfirmPendingStatCheck={handleConfirmPendingStatCheck}
+          onLuckyRerollCheck={handleLuckyRerollCheck}
           onStartCombat={handleStartCombat}
           onResolveCombatRound={handleResolveCombatRound}
           onTestLuckInCombat={handleTestLuckInCombat}
           onUseCombatScroll={handleUseCombatScroll}
+          onFleeCombat={handleFleeCombat}
+          onProceedAfterFlee={handleProceedAfterFlee}
+          onLuckyRerollCombat={handleLuckyRerollCombat}
           onProceedAfterCombatVictory={handleProceedAfterCombatVictory}
           onConsumeProvision={handleConsumeProvision}
           onRetryGeneration={handleRetryGeneration}
           onUseOfflineFallbackParagraph={handleUseOfflineFallbackParagraph}
-          onOpenBookmarks={handleOpenBookmarks}
+          onOpenBookmarks={() => setIsBookmarksOpen(true)}
+          onOpenChronicle={() => setIsChronicleOpen(true)}
           onChangeApiKey={handleChangeApiKey}
           onReturnToTitle={() => {
-            setIsAdventurerSheetOpen(false);
             setSavedAutosave(loadAutosave());
             setGameState((prev) => ({ ...prev, phase: 'title' }));
             setGenerationError(null);
@@ -945,14 +1623,31 @@ export default function App() {
 
       <BookmarksModal
         isOpen={isBookmarksOpen}
+        openedFrom={isOnTitlePage ? 'title' : 'reading'}
         currentState={gameState}
-        canSaveCurrentGame={Boolean(gameState.currentParagraph)}
+        autosaveState={savedAutosave}
         bookmarks={bookmarks}
         onClose={() => setIsBookmarksOpen(false)}
         onSaveSlot={handleSaveBookmarkSlot}
+        onUpdateSlotTitle={handleUpdateBookmarkTitle}
         onLoadSlot={handleLoadBookmarkSlot}
         onDeleteSlot={handleDeleteBookmarkSlot}
+        onContinueAutosave={handleContinueSavedGame}
+        onClearAutosave={handleClearAutosave}
         onImportState={handleImportState}
+      />
+
+      <ChronicleModal
+        isOpen={isChronicleOpen}
+        onClose={() => setIsChronicleOpen(false)}
+        bookTitle={deriveBookTitleFromTheme(gameState.questPassport.title)}
+        currentParagraphNumber={gameState.currentParagraph?.number ?? 1}
+        chronicleMemory={gameState.chronicleMemory}
+        clues={gameState.clues}
+        history={gameState.history}
+        adventureMetrics={gameState.adventureMetrics}
+        totalWorldAnchors={totalWorldAnchors}
+        isCompleted={isBookCompleted}
       />
     </>
   );

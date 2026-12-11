@@ -1,1053 +1,1156 @@
 /**
- * Сервис генерации и E-Ink оптимизации книжных иллюстраций (2 ГБ ОЗУ ONYX BOOX Darwin X):
+ * Сервис генерации книжных иллюстраций (Задача T030, Принципы I и III Конституции).
  *
- * Трёхступенчатый отказоустойчивый каскад:
- * 1. Gemini Image API: `['gemini-3.1-flash-lite-image', 'gemini-3.1-flash-image']`.
- *    Любой сбой шага Gemini (включая `PROXY_GENERATION_DISABLED`, 400, 403, 404, 429,
- *    сетевую ошибку или текстовый ответ без картинки) автоматически переходит к шагу 2.
- * 2. Бесплатный резерв Pollinations.ai (`model=flux&nologo=true`, таймаут 10 секунд, пауза 46 сек.):
- *    - в веб-приложении с `server.ts` идёт через серверный прокси `/api/pollinations-image` (без `Origin`);
- *    - в статических сборках и Android APK (Capacitor / `file:` / при 404 от `/api/...`) сразу загружается
- *      через `new Image()` (`crossOrigin = 'anonymous'`) на `<canvas>` и проходит E-Ink-сжатие;
- *    - отсеивает цветную абстрактную заглушку (`> 15%` пикселей с `max-min > 45`)
- *      и нижнюю белую плашку «Free limit reached».
- * 3. Мгновенный офлайн-резерв: возврат `null` для подстановки встроенных иллюстраций
- *    из `public/engravings/` или `/covers/custom-default-cover.jpg`.
+ * Трёхступенчатый каскад генерации:
+ * 1. Gemini Image API (`gemini-3.1-flash-lite-image` -> `gemini-3.1-flash-image`)
+ *    с извлечением `inlineData` и сжатием на `<canvas>` до 512px.
+ * 2. Бесплатный резерв Pollinations.ai (`model=flux&nologo=true`) при ошибках 429 / 403 / 404
+ *    (квота, отсутствие биллинга или недоступность модели), с умным таймером лимита 46 секунд,
+ *    таймаутом 10 секунд, детектором заглушки «Free limit reached» в нижних 18% кадра
+ *    и конвертацией в `data:image/jpeg;base64,...` для сохранения в `localStorage`.
+ * 3. Мгновенный офлайн-резерв: возврат `null`, чтобы `App.tsx` и `TitlePage.tsx` подставили
+ *    готовую иллюстрацию из `public/engravings/` или `custom-default-cover.jpg`.
  */
 
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { GoogleGenAI } from '@google/genai';
 import type { KeyValueStorage, QuestPassport, StoryParagraph } from '../types/game';
-import { resolveVerifiedApiKey } from './apiKeyManager';
+import {
+  isProxyGenerationDisabledError,
+  resolveVerifiedApiKey,
+} from './apiKeyManager';
 
 export const IMAGE_MODEL_CANDIDATES = [
   'gemini-3.1-flash-lite-image',
   'gemini-3.1-flash-image',
 ] as const;
 
-export const POLLINATIONS_IMAGE_BASE_URL = 'https://image.pollinations.ai/prompt';
-export const POLLINATIONS_PROXY_PATH = '/api/pollinations-image';
-export const POLLINATIONS_PROMPT_MAX_LENGTH = 750;
-export const POLLINATIONS_TIMEOUT_MS = 10_000;
-export const POLLINATIONS_COOLDOWN_MS = 46_000;
-export const POLLINATIONS_COVER_DIMENSIONS = { width: 768, height: 1024 } as const;
-export const POLLINATIONS_ENGRAVING_DIMENSIONS = { width: 1024, height: 440 } as const;
-export const POLLINATIONS_COLOR_SATURATION_THRESHOLD = 45;
-export const POLLINATIONS_MAX_COLORFUL_PIXEL_RATIO = 0.15;
-
-export const EINK_ENGRAVING_MAX_WIDTH_PX = 600;
 export const EINK_COVER_MAX_WIDTH_PX = 420;
+export const EINK_ENGRAVING_MAX_WIDTH_PX = 600;
 export const EINK_COMPRESSION_QUALITY = 0.75;
-export const EINK_GRAYSCALE_CONTRAST_FACTOR = 1.45;
-export const EINK_WHITE_THRESHOLD = 165;
-export const MAX_ILLUSTRATION_WIDTH_PX = EINK_ENGRAVING_MAX_WIDTH_PX;
+export const MAX_ILLUSTRATION_WIDTH_PX = EINK_COVER_MAX_WIDTH_PX;
 export const ILLUSTRATION_COMPRESSION_QUALITY = EINK_COMPRESSION_QUALITY;
 
-export const STRICT_EINK_STYLE_CLAUSE =
-  'black and white ink woodcut engraving illustration isolated on pure white #FFFFFF background, crisp black line art, high contrast, no dark background, no gray fill';
+export const EINK_QUANTIZE_CONTRAST_FACTOR = 1.15;
+export const EINK_WHITE_CLIP_THRESHOLD = 230;
+export const EINK_SHADOW_GAMMA = 0.74;
+export const MAX_ILLUSTRATION_CACHE_ENTRIES = 12;
 
-const MAX_IN_MEMORY_CACHE_ENTRIES = 12;
+export const POLLINATIONS_RATE_LIMIT_MS = 46_000;
+export const POLLINATIONS_TIMEOUT_MS = 10_000;
+export const POLLINATIONS_COVER_WIDTH = 768;
+export const POLLINATIONS_COVER_HEIGHT = 1024;
+export const POLLINATIONS_ENGRAVING_WIDTH = 1024;
+export const POLLINATIONS_ENGRAVING_HEIGHT = 448;
+
+export const POLLINATIONS_PROMPT_MAX_LENGTH = 750;
+
+export type PollinationsFallbackOutcome =
+  | 'none'
+  | 'success'
+  | 'cooldown'
+  | 'placeholder'
+  | 'rate_limited'
+  | 'network_or_timeout';
+
 const coverCache = new Map<string, string>();
 const paragraphIllustrationCache = new Map<string, string>();
 let cachedWorkingImageModel: string | null = null;
 let lastPollinationsRequestTime = 0;
-let serverPollinationsProxyUnavailable = false;
+let lastPollinationsOutcome: PollinationsFallbackOutcome = 'none';
 
-export type IllustrationFailureReason =
-  | 'missing_key'
-  | 'pollinations_cooldown'
-  | 'pollinations_overloaded'
-  | 'pollinations_placeholder'
-  | 'pollinations_timeout'
-  | 'pollinations_unavailable';
-
-export interface IllustrationGenerationResult {
-  readonly url: string | null;
-  readonly source: 'cache' | 'gemini' | 'pollinations' | 'offline_fallback';
-  readonly failureReason: IllustrationFailureReason | null;
-  readonly cooldownRemainingSeconds: number;
-  readonly userNotice: string | null;
-}
-
-export function getLastPollinationsRequestTime(): number {
-  return lastPollinationsRequestTime;
-}
-
-export function resetPollinationsCooldown(): void {
-  lastPollinationsRequestTime = 0;
-}
-
-export function resetPollinationsProxyAvailability(): void {
-  serverPollinationsProxyUnavailable = false;
-}
-
-function setBoundedCacheEntry(cache: Map<string, string>, key: string, value: string): void {
-  if (cache.has(key)) {
-    cache.delete(key);
+function setCacheEntryWithEinkLimit(
+  targetMap: Map<string, string>,
+  otherMap: Map<string, string>,
+  key: string,
+  value: string,
+): void {
+  if (targetMap.has(key)) {
+    targetMap.delete(key);
   }
-  cache.set(key, value);
-  while (cache.size > MAX_IN_MEMORY_CACHE_ENTRIES) {
-    const oldestKey = cache.keys().next().value;
-    if (typeof oldestKey === 'string') {
-      cache.delete(oldestKey);
+  targetMap.set(key, value);
+
+  while (targetMap.size + otherMap.size > MAX_ILLUSTRATION_CACHE_ENTRIES) {
+    if (otherMap.size > 0 && targetMap.size <= 4) {
+      const oldestOther = otherMap.keys().next().value;
+      if (oldestOther !== undefined) {
+        otherMap.delete(oldestOther);
+        continue;
+      }
+    }
+    const oldestTarget = targetMap.keys().next().value;
+    if (oldestTarget !== undefined) {
+      targetMap.delete(oldestTarget);
     } else {
       break;
     }
   }
 }
 
+export function getIllustrationCacheStats(): {
+  readonly coverCount: number;
+  readonly paragraphCount: number;
+  readonly totalCount: number;
+} {
+  return {
+    coverCount: coverCache.size,
+    paragraphCount: paragraphIllustrationCache.size,
+    totalCount: coverCache.size + paragraphIllustrationCache.size,
+  };
+}
+
+export function getLastPollinationsRequestTime(): number {
+  return lastPollinationsRequestTime;
+}
+
+export function getLastPollinationsOutcome(): PollinationsFallbackOutcome {
+  return lastPollinationsOutcome;
+}
+
+export function getRemainingPollinationsCooldownSeconds(
+  now: number = Date.now(),
+): number {
+  if (lastPollinationsRequestTime <= 0) return 0;
+  const elapsed = now - lastPollinationsRequestTime;
+  if (elapsed >= POLLINATIONS_RATE_LIMIT_MS) return 0;
+  return Math.max(1, Math.ceil((POLLINATIONS_RATE_LIMIT_MS - elapsed) / 1000));
+}
+
+export function resetPollinationsRateLimit(): void {
+  lastPollinationsRequestTime = 0;
+  lastPollinationsOutcome = 'none';
+}
+
+export function resetCachedImageModelForTests(): void {
+  cachedWorkingImageModel = null;
+}
+
 export const CLASSIC_90S_BOOK_COVER_STYLE_FORMULA =
-  '1990s dark fantasy gamebook cover composition in the dramatic style of Larry Elmore and Michael Whelan, detailed pen-and-ink woodcut engraving, crisp black ink hatching';
+  'Classic 1990s fantasy gamebook bookplate, high-key black ink woodcut etching and fine crosshatching on bright white paper background, balanced midtone shading, open sky and readable silhouette details, NO color, NO text, NO borders';
 
-export const BOOK_COVER_PROMPT_SUFFIX =
-  'IMPORTANT: Pure black ink on pure white #FFFFFF paper, NO text, NO letters, NO borders.';
+export const MAX_POLLINATIONS_COVER_PROMPT_LENGTH = POLLINATIONS_PROMPT_MAX_LENGTH;
+const POLLINATIONS_STYLE_SEPARATOR = '. ';
+const MAX_POLLINATIONS_COVER_SCENE_LENGTH =
+  MAX_POLLINATIONS_COVER_PROMPT_LENGTH -
+  CLASSIC_90S_BOOK_COVER_STYLE_FORMULA.length -
+  POLLINATIONS_STYLE_SEPARATOR.length;
 
-export const PARAGRAPH_ENGRAVING_PROMPT_SUFFIX =
-  'IMPORTANT: Pure black ink only, NO color, NO gray wash, NO frame, NO text, NO borders.';
+const LOCATION_VISUAL_MAP: ReadonlyArray<readonly [RegExp, string]> = [
+  [/катакомб|подземель/i, 'flooded stone catacombs and torchlit subterranean vaults'],
+  [/замок ворона|замка ворона|замке ворона|ворона/i, 'gothic Raven Castle spires under dark storm clouds'],
+  [/летуч\S*\s+галеон|кладбищ\S*\s+галеон|грозов\S*\s+риф/i, 'wrecked flying airship galleons above jagged Storm Reef'],
+  [/зеркальн\S*\s+чертог|сгоревш\S*\s+поместь|морвейн/i, 'charred gothic manor halls with cracked ornate mirrors'],
+  [/механическ\S*\s+обсерватори|хребт\S*\s+ветр/i, 'brass clockwork observatory dome atop windswept ridge'],
+  [/рудник|штольн|железн\S*\s+барон/i, 'deep iron mine tunnels with glowing forge smoke'],
+  [/туманн\S*\s+гат|м[её]ртв\S*\s+ив|гибл\S*\s+тракт|болот/i, 'misty haunted swamp causeway with dead willows'],
+  [/хрустальн\S*\s+грот|древ\S*\s+веков/i, 'luminous crystal cavern beneath giant world-tree roots'],
+  [/паров\S*\s+бастион|горгуль|дрейфующ/i, 'drifting steam-powered sky bastion fortress with gargoyles'],
+  [/часов\S*\s+механизм|старой столиц/i, 'giant clockwork gearwork labyrinth beneath a citadel'],
+  [/базальтов\S*\s+шпил|оазис|медн\S*\s+зме/i, 'basalt desert spires over a sunken oasis of brass serpents'],
+  [/аббатств|склеп|ч[её]рн\S*\s+прилив|остров/i, 'ruined seaside abbey crypts battered by dark waves'],
+  [/зв[её]здн\S*\s+кузниц|обледенел\S*\s+купол/i, 'ice-bound star-forge dome glowing with celestial fire'],
+  [/лес|чащ/i, 'ancient primeval dark forest with gnarled oaks'],
+  [/корабл|пират|парус|мор/i, 'storm-tossed fantasy galleon sailing dark seas'],
+];
+
+const SUBJECT_VISUAL_MAP: ReadonlyArray<readonly [RegExp, string]> = [
+  [/звездоч[её]т|экспедиц/i, 'armored seeker finding lost expedition banners'],
+  [/скипетр|корон|древних корол/i, 'gleaming royal scepter upon a stone altar'],
+  [/печать|забытого чароде|чароде|маг|некромант/i, 'arcane sorcerer sigil glowing amidst runes'],
+  [/гримуар|летописц|свиток|книг/i, 'iron-bound spellbook grimoire glowing with runes'],
+  [/железн\S*\s+колосс|бронзов\S*\s+автомат/i, 'towering ancient iron colossus awakening in torchlight'],
+  [/ковчег|алхимик/i, 'alchemist reliquary chest steaming with arcane vials'],
+  [/багров\S*\s+маяк|призрачн\S*\s+легион/i, 'crimson lighthouse beam cutting through spectral warriors'],
+  [/пепельн\S*\s+лун|ковен/i, 'ashen moon eclipse over hooded cultists in stone circle'],
+  [/сердце упавшей звезды|эфирн\S*\s+реактор/i, 'radiant fallen star heart in an ethereal reactor'],
+  [/костяного трона|страж|скелет/i, 'skeletal armored guardian before a bone throne'],
+  [/разлом|бездн\S*\s+теней/i, 'crackling shadow abyssal rift tearing open dark stone'],
+  [/хронометр|забытой цитадел/i, 'golden astral chronometer inside a forgotten citadel'],
+  [/меч|рыцар|воин|геро/i, 'cloaked warrior holding sword and torch'],
+];
+
+const THREAT_VISUAL_MAP: ReadonlyArray<readonly [RegExp, string]> = [
+  [/полночн\S*\s+колокол/i, 'midnight belltower under storm moon'],
+  [/кровав\S*\s+затмени|врата/i, 'crimson blood eclipse above stone portal'],
+  [/гончи|инквизитор/i, 'shadowy hounds and hooded inquisitor in fog'],
+  [/эфирн\S*\s+фонар/i, 'hero holding a flickering brass arcane lantern'],
+  [/тролл|орд/i, 'hulking cave trolls in subterranean shadows'],
+  [/руническ\S*\s+печат/i, 'crumbling glowing runic seals on pillars'],
+  [/прилив|затопит/i, 'rushing dark floodwaters rising through stone arches'],
+  [/дракон/i, 'fierce winged dragon perched over treasure and mist'],
+];
 
 /**
- * Аккуратно обрезает строку по границе слова, укладываясь строго в `maxLength`.
+ * Аккуратно сокращает строку до `maxLength` строго по границам фраз (запятая/точка)
+ * или пробелов между словами, не обрывая слова на полуслове.
  */
-export function truncatePromptAtWordBoundary(text: string, maxLength: number): string {
-  const normalized = text.replace(/\s+/g, ' ').trim();
-  if (maxLength <= 0) {
-    return '';
-  }
+export function trimPromptOnPhraseBoundary(text: string, maxLength: number): string {
+  const normalized = text.replace(/\s+/g, ' ').trim().replace(/[,;:\s]+$/, '');
   if (normalized.length <= maxLength) {
     return normalized;
   }
-  if (maxLength <= 3) {
-    return normalized.slice(0, maxLength);
+
+  const slice = normalized.slice(0, maxLength);
+  const minAcceptedCut = Math.floor(maxLength * 0.45);
+  const lastPhraseBreak = Math.max(slice.lastIndexOf(', '), slice.lastIndexOf('. '), slice.lastIndexOf('; '));
+  if (lastPhraseBreak >= minAcceptedCut) {
+    return slice.slice(0, lastPhraseBreak).trim().replace(/[,;:\s]+$/, '');
   }
-  const sliceLimit = maxLength - 3;
-  const rawCut = normalized.slice(0, sliceLimit);
-  const lastSpace = rawCut.lastIndexOf(' ');
-  const cleanCut =
-    lastSpace >= Math.floor(sliceLimit * 0.5)
-      ? rawCut.slice(0, lastSpace).trimEnd()
-      : rawCut.trimEnd();
-  return `${cleanCut}...`;
+
+  const lastSpace = slice.lastIndexOf(' ');
+  if (lastSpace > 0) {
+    return slice.slice(0, lastSpace).trim().replace(/[,;:\s]+$/, '');
+  }
+
+  return slice;
 }
 
-function assembleBudgetedPrompt(params: {
-  readonly prefix: string;
-  readonly scene: string;
-  readonly suffix: string;
-  readonly maxLength?: number;
-}): string {
-  const limit = params.maxLength ?? POLLINATIONS_PROMPT_MAX_LENGTH;
-  const prefix = params.prefix.replace(/\s+/g, ' ').trim();
-  const suffix = params.suffix.replace(/\s+/g, ' ').trim();
-  const cleanScene = params.scene.replace(/\s+/g, ' ').replace(/[.]+$/, '').trim();
-
-  // Формат: `${prefix} Scene: ${trimmedScene}. ${suffix}`
-  const fixedOverhead = prefix.length + ' Scene: '.length + '. '.length + suffix.length;
-  const availableSceneChars = Math.max(0, limit - fixedOverhead);
-  const trimmedScene = truncatePromptAtWordBoundary(cleanScene, availableSceneChars);
-
-  const combined =
-    trimmedScene.length > 0
-      ? `${prefix} Scene: ${trimmedScene}. ${suffix}`
-      : `${prefix} ${suffix}`;
-
-  return combined.length <= limit ? combined : combined.slice(0, limit);
+function findFirstRoleMatch(
+  sourceText: string,
+  entries: ReadonlyArray<readonly [RegExp, string]>,
+): string | null {
+  for (const [pattern, englishPhrase] of entries) {
+    if (pattern.test(sourceText)) {
+      return englishPhrase;
+    }
+  }
+  return null;
 }
 
 /**
- * Формирует промпт для обложки книги-игры, сочетая строгий тушевый стиль для E-Ink
- * на чисто белой бумаге `#FFFFFF` и драматическую композицию фэнтези-обложек 1990-х.
- * Гарантированно укладывается в `750` символов, обрезая при необходимости только описание сцены
- * по границе слова и никогда не затрагивая финальные ограничения (`NO text, NO borders`).
+ * Преобразует завязку книги (включая русскоязычные случайные и пользовательские темы)
+ * в компактную англоязычную сцену из 1 локации + 1 объекта/героя + 1 угрозы,
+ * без обрезки слов на полуслове.
+ */
+export function buildEnglishCoverSceneFromPremise(
+  questPassport: QuestPassport,
+  maxLength: number = MAX_POLLINATIONS_COVER_SCENE_LENGTH,
+): string {
+  const customCoverPrompt = (questPassport.coverPrompt ?? '').trim();
+  const isGenericWrapper =
+    customCoverPrompt.length === 0 ||
+    /^dark 1990s fantasy book cover scene for quest:/i.test(customCoverPrompt);
+
+  if (!isGenericWrapper && !/[а-яё]/i.test(customCoverPrompt)) {
+    return trimPromptOnPhraseBoundary(customCoverPrompt, maxLength);
+  }
+
+  const sourceText = `${questPassport.title ?? ''} ${questPassport.premise ?? ''} ${customCoverPrompt}`.trim();
+  const roleParts = [
+    findFirstRoleMatch(sourceText, LOCATION_VISUAL_MAP),
+    findFirstRoleMatch(sourceText, SUBJECT_VISUAL_MAP),
+    findFirstRoleMatch(sourceText, THREAT_VISUAL_MAP),
+  ].filter((part): part is string => Boolean(part));
+
+  // Если завязка содержит латинские слова (например, пользователь написал на английском), сохраняем их при наличии места
+  const latinWords = (questPassport.premise ?? '')
+    .replace(/[а-яёА-ЯЁ«»"“”]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (roleParts.length > 0) {
+    const selected: string[] = [];
+    for (const part of roleParts) {
+      const candidate = selected.length > 0 ? `${selected.join(', ')}, ${part}` : part;
+      if (candidate.length <= maxLength) {
+        selected.push(part);
+      }
+    }
+
+    if (selected.length === 0) {
+      return trimPromptOnPhraseBoundary(roleParts[0], maxLength);
+    }
+
+    if (latinWords.length >= 6 && selected.length < 3) {
+      const withLatin = `${selected.join(', ')}, ${latinWords}`;
+      if (withLatin.length <= maxLength) {
+        return trimPromptOnPhraseBoundary(withLatin, maxLength);
+      }
+    }
+
+    return trimPromptOnPhraseBoundary(selected.join(', '), maxLength);
+  }
+
+  if (latinWords.length >= 8) {
+    return trimPromptOnPhraseBoundary(`Fantasy adventure scene: ${latinWords}`, maxLength);
+  }
+
+  return trimPromptOnPhraseBoundary(
+    'Cloaked lone adventurer with sword and glowing lantern facing ancient ruins in storm mist',
+    maxLength,
+  );
+}
+
+/**
+ * Формирует промпт для цветной обложки книги-игры: сначала визуальная сцена по завязке,
+ * затем точная стилевая формула классической книжной живописи рубежа 1980–1990-х годов.
  */
 export function buildBookCoverPrompt(questPassport: QuestPassport): string {
-  const baseScene =
-    questPassport.coverPrompt && questPassport.coverPrompt.trim().length > 0
-      ? questPassport.coverPrompt.trim()
-      : `${questPassport.title}: ${questPassport.premise}`;
+  const englishScene = buildEnglishCoverSceneFromPremise(questPassport, 320);
+  const premiseClause = questPassport.premise?.trim()
+    ? ` Book premise: "${questPassport.premise.trim()}".`
+    : '';
 
-  return assembleBudgetedPrompt({
-    prefix: `${STRICT_EINK_STYLE_CLAUSE}. ${CLASSIC_90S_BOOK_COVER_STYLE_FORMULA}.`,
-    scene: baseScene,
-    suffix: BOOK_COVER_PROMPT_SUFFIX,
-    maxLength: POLLINATIONS_PROMPT_MAX_LENGTH,
-  });
+  return [
+    `${englishScene}.`,
+    `${CLASSIC_90S_BOOK_COVER_STYLE_FORMULA}.${premiseClause}`,
+    'IMPORTANT: High-key monochrome black-ink woodcut engraving on white paper with clear midtone details and fine crosshatching, NO solid black shadows, NO color, NO text, NO letters, NO typography, NO logos, NO borders.',
+  ].join(' ');
 }
 
 export const ULTRA_WIDE_ENGRAVING_HEADPIECE_PROMPT =
-  '1990s fantasy gamebook ultra-wide panoramic pen-and-ink woodcut engraving headpiece isolated on pure white #FFFFFF paper, delicate cross-hatching fading into white edges';
+  'ultra-wide horizontal panoramic black ink woodcut book headpiece on pure white paper background, crisp fine ink line art and delicate cross-hatching, balanced light midtones without solid black fills, edges fading naturally into white paper, NO frame, NO border, NO text';
+
+export const POLLINATIONS_INK_ENGRAVING_STYLE_FORMULA =
+  'Horizontal panoramic black ink woodcut book engraving, crisp fine crosshatching on bright white paper background, light airy midtones without heavy black shadows, edges fading to white, NO color, NO frame, NO border, NO text';
+
+export const POLLINATIONS_COLOR_PLATE_STYLE_FORMULA =
+  'Horizontal panoramic black ink woodcut key-scene engraving plate, crisp detailed crosshatching on bright white paper background, balanced midtone depth without pitch black blobs, edges fading to white, NO color, NO frame, NO border, NO text';
+
+export const MAX_POLLINATIONS_PARAGRAPH_PROMPT_LENGTH = POLLINATIONS_PROMPT_MAX_LENGTH;
+
+function extractParagraphScene(
+  paragraph: Pick<StoryParagraph, 'number' | 'illustrationPrompt'>,
+  questPassport?: QuestPassport,
+  maxLength: number = 420,
+): string {
+  const rawScene =
+    paragraph.illustrationPrompt && paragraph.illustrationPrompt.trim().length > 0
+      ? paragraph.illustrationPrompt.trim()
+      : `Fantasy dungeon scene from chapter ${paragraph.number}${
+          questPassport ? ` of ${questPassport.title}` : ''
+        }`;
+
+  const cleanedScene = rawScene.replace(/#[0-9a-f]{3,8}\b/gi, '').replace(/\.+$/, '');
+  return trimPromptOnPhraseBoundary(cleanedScene, maxLength);
+}
 
 /**
- * Формирует панорамный промпт для внутренней книжной заставки параграфа в режиме E-Ink
- * строго в пределах 750 символов (~261 символ каркаса + описание сцены без повторов и кириллицы).
+ * Формирует панорамный промпт для внутренней книжной заставки параграфа в тушевом стиле E-Ink:
+ * сначала визуальная сцена параграфа, затем высококонтрастная ксилография/тушевая гравюра
+ * на чисто-белом фоне без цветной заливки и рамок.
  */
 export function buildParagraphIllustrationPrompt(
   paragraph: Pick<
     StoryParagraph,
     'number' | 'title' | 'content' | 'illustrationPrompt' | 'isMajorEvent'
   >,
-  _questPassport?: QuestPassport,
+  questPassport?: QuestPassport,
 ): string {
-  const sceneDescription =
-    paragraph.illustrationPrompt && paragraph.illustrationPrompt.trim().length > 0
-      ? paragraph.illustrationPrompt.trim()
-      : `Fantasy dungeon scene from chapter ${paragraph.number}`;
+  const sceneDescription = extractParagraphScene(paragraph, questPassport, 420);
 
-  return assembleBudgetedPrompt({
-    prefix: `${ULTRA_WIDE_ENGRAVING_HEADPIECE_PROMPT}.`,
-    scene: sceneDescription,
-    suffix: PARAGRAPH_ENGRAVING_PROMPT_SUFFIX,
-    maxLength: POLLINATIONS_PROMPT_MAX_LENGTH,
-  });
+  if (paragraph.isMajorEvent) {
+    return [
+      `${sceneDescription}.`,
+      'Ultra-wide horizontal panoramic 1990s fantasy gamebook key-scene woodcut engraving plate, crisp pure black ink line art and fine cross-hatching on bright white paper background, balanced midtones without solid black blobs, edges fading naturally into white paper, NO color, NO frame, NO border, NO text.',
+      'IMPORTANT: High-key black-and-white ink engraving artwork on white paper with clear midtone details, NO color, NO text, NO captions, NO letters, NO numbers, NO frame, NO borders.',
+    ].join(' ');
+  }
+
+  return [
+    `${sceneDescription}.`,
+    `${ULTRA_WIDE_ENGRAVING_HEADPIECE_PROMPT}.`,
+    'Style: Classic 1990s fantasy gamebook interior black-and-white pen and ink woodcut engraving illustration, medieval woodblock print aesthetic.',
+    'IMPORTANT: Pure black ink line art only, NO color, NO text, NO letters, NO numbers, NO watermarks, NO frame, NO borders.',
+  ].join(' ');
 }
 
-/**
- * Рассчитывает целевые размеры изображения для E-Ink с сохранением пропорций (`aspectRatio`)
- * без увеличения маленьких картинок.
- */
-export function calculateEinkTargetDimensions(
-  srcWidth: number,
-  srcHeight: number,
-  maxWidth: number = EINK_ENGRAVING_MAX_WIDTH_PX,
-): { readonly width: number; readonly height: number } {
-  const safeMaxWidth = Math.max(1, Math.round(maxWidth));
-  const safeSrcWidth = Number.isFinite(srcWidth) && srcWidth > 0 ? srcWidth : safeMaxWidth;
-  const safeSrcHeight = Number.isFinite(srcHeight) && srcHeight > 0 ? srcHeight : safeMaxWidth;
-
-  const scale = safeSrcWidth > safeMaxWidth ? safeMaxWidth / safeSrcWidth : 1;
-  return {
-    width: Math.max(1, Math.round(safeSrcWidth * scale)),
-    height: Math.max(1, Math.round(safeSrcHeight * scale)),
-  };
-}
-
-/**
- * Переводит буфер RGBA-пикселей на canvas в чистые 16 градаций серого Carta 1300
- * (`0, 17, 34, ..., 255`):
- * - светлые/серые тона фона (`luma > whiteThreshold`, по умолчанию 165) вытягиваются в чисто белый `255` (`#FFFFFF`);
- * - тёмные штрихи углубляются к `0` (`#000000`) с повышением контраста для чёткого вида тушевой гравюры.
- * Мутирует массив на месте без дополнительных аллокаций памяти.
- */
-export function quantizeRgbaToEink16Grayscale(
-  rgba: Uint8ClampedArray,
-  contrastFactor: number = EINK_GRAYSCALE_CONTRAST_FACTOR,
-  whiteThreshold: number = EINK_WHITE_THRESHOLD,
-): Uint8ClampedArray {
-  for (let i = 0; i < rgba.length; i += 4) {
-    const luma = 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
-    let quantized: number;
-    if (luma > whiteThreshold) {
-      quantized = 255;
-    } else {
-      const normalized = luma / whiteThreshold;
-      const deepened = Math.pow(Math.max(0, Math.min(1, normalized)), contrastFactor);
-      const scaled = deepened * 204;
-      const clamped = scaled < 24 ? 0 : scaled > 238 ? 238 : scaled;
-      quantized = Math.round(clamped / 17) * 17;
-    }
-    rgba[i] = quantized;
-    rgba[i + 1] = quantized;
-    rgba[i + 2] = quantized;
-    rgba[i + 3] = 255;
-  }
-  return rgba;
-}
-
-/**
- * Проверяет долю цветных пикселей с высокой насыщенностью (`max(R,G,B) - min(R,G,B) > 45`):
- * если таких пикселей больше 15% кадра, Pollinations прислал цветную абстрактную заглушку
- * вместо запрошенной чёрно-белой тушевой гравюры.
- */
-export function isPollinationsColorfulPlaceholderRgba(
-  rgba: Uint8ClampedArray,
-  width: number,
-  height: number,
-): boolean {
-  if (width < 4 || height < 4 || rgba.length < width * height * 4) {
-    return false;
-  }
-
-  const totalPixels = width * height;
-  let saturatedPixels = 0;
-
-  for (let i = 0; i < totalPixels * 4; i += 4) {
-    const r = rgba[i];
-    const g = rgba[i + 1];
-    const b = rgba[i + 2];
-    const maxChannel = r > g ? (r > b ? r : b) : g > b ? g : b;
-    const minChannel = r < g ? (r < b ? r : b) : g < b ? g : b;
-    if (maxChannel - minChannel > POLLINATIONS_COLOR_SATURATION_THRESHOLD) {
-      saturatedPixels += 1;
-    }
-  }
-
-  return saturatedPixels / totalPixels > POLLINATIONS_MAX_COLORFUL_PIXEL_RATIO;
-}
-
-/**
- * Детектор заглушки Pollinations.ai («Free limit reached» с пчелой или яркая цветная абстракция):
- * 1) отсеивает яркую цветную заглушку (> 15% пикселей с `max(R,G,B) - min(R,G,B) > 45`);
- * 2) проверяет нижние 18% изображения на наличие сплошного чисто-белого прямоугольника
- *    по краям (`>= 94%` чисто-белых пикселей с краёв) и мелкого тёмного текста строго по центру.
- */
-export function isPollinationsPlaceholderRgba(
-  rgba: Uint8ClampedArray,
-  width: number,
-  height: number,
-): boolean {
-  if (isPollinationsColorfulPlaceholderRgba(rgba, width, height)) {
-    return true;
-  }
-
-  if (width < 16 || height < 20 || rgba.length < width * height * 4) {
-    return false;
-  }
-
-  const startY = Math.floor(height * 0.82);
-  const leftMarginEnd = Math.floor(width * 0.22);
-  const rightMarginStart = Math.ceil(width * 0.78);
-
-  let totalPixels = 0;
-  let totalWhite = 0;
-  let edgePixels = 0;
-  let edgeWhite = 0;
-  let edgeDark = 0;
-  let centerPixels = 0;
-  let centerDark = 0;
-
-  for (let y = startY; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const idx = (y * width + x) * 4;
-      const r = rgba[idx];
-      const g = rgba[idx + 1];
-      const b = rgba[idx + 2];
-      const isPureWhite = r >= 242 && g >= 242 && b >= 242;
-      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-      const isDarkText = luma < 155;
-
-      totalPixels += 1;
-      if (isPureWhite) totalWhite += 1;
-
-      if (x < leftMarginEnd || x >= rightMarginStart) {
-        edgePixels += 1;
-        if (isPureWhite) edgeWhite += 1;
-        if (isDarkText) edgeDark += 1;
-      } else {
-        centerPixels += 1;
-        if (isDarkText) centerDark += 1;
-      }
-    }
-  }
-
-  if (totalPixels === 0 || edgePixels === 0 || centerPixels === 0) {
-    return false;
-  }
-
-  const totalWhiteRatio = totalWhite / totalPixels;
-  const edgeWhiteRatio = edgeWhite / edgePixels;
-  const edgeDarkRatio = edgeDark / edgePixels;
-  const centerDarkRatio = centerDark / centerPixels;
-
-  return (
-    edgeWhiteRatio >= 0.94 &&
-    totalWhiteRatio >= 0.82 &&
-    edgeDarkRatio <= 0.015 &&
-    centerDarkRatio >= 0.003 &&
-    centerDarkRatio <= 0.18
+export function buildCompactPollinationsCoverPrompt(
+  questPassport: QuestPassport,
+): string {
+  const englishScene = buildEnglishCoverSceneFromPremise(
+    questPassport,
+    MAX_POLLINATIONS_COVER_SCENE_LENGTH,
   );
+  return `${englishScene}${POLLINATIONS_STYLE_SEPARATOR}${CLASSIC_90S_BOOK_COVER_STYLE_FORMULA}`;
 }
 
-function exportCanvasToEinkDataUrl(
-  canvas: HTMLCanvasElement,
-  quality: number = EINK_COMPRESSION_QUALITY,
-): string | null {
-  try {
-    const webp = canvas.toDataURL('image/webp', quality);
-    if (webp && webp.startsWith('data:image/webp;base64,')) {
-      return webp;
-    }
-  } catch {
-    // Fallback на JPEG ниже
+export function buildCompactPollinationsParagraphPrompt(
+  paragraph: Pick<
+    StoryParagraph,
+    'number' | 'title' | 'content' | 'illustrationPrompt' | 'isMajorEvent'
+  >,
+  questPassport?: QuestPassport,
+): string {
+  const styleFormula = paragraph.isMajorEvent
+    ? POLLINATIONS_COLOR_PLATE_STYLE_FORMULA
+    : POLLINATIONS_INK_ENGRAVING_STYLE_FORMULA;
+  const maxSceneBudget = Math.max(
+    80,
+    MAX_POLLINATIONS_PARAGRAPH_PROMPT_LENGTH - styleFormula.length - 2,
+  );
+  const scene = extractParagraphScene(paragraph, questPassport, maxSceneBudget);
+  return `${scene}. ${styleFormula}`;
+}
+
+/**
+ * Усекает промпт Pollinations до `maxLength` (750) строго по границе слова,
+ * сохраняя стилевой хвост и запреты `NO text, NO borders` нетронутыми.
+ */
+export function clampPollinationsPromptPreservingTail(
+  prompt: string,
+  maxLength: number = POLLINATIONS_PROMPT_MAX_LENGTH,
+): string {
+  const normalized = prompt.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxLength) {
+    return normalized;
   }
 
-  try {
-    const jpeg = canvas.toDataURL('image/jpeg', quality);
-    if (jpeg && jpeg.startsWith('data:image/jpeg;base64,')) {
-      return jpeg;
-    }
-  } catch {
-    // Не удалось экспортировать canvas
-  }
-
-  return null;
-}
-
-interface RenderToCanvasOutcome {
-  readonly dataUrl: string | null;
-  readonly rejectedAsPlaceholder: boolean;
-}
-
-function renderImageToEinkCanvasResult(
-  img: HTMLImageElement,
-  maxWidth: number = EINK_ENGRAVING_MAX_WIDTH_PX,
-  quality: number = EINK_COMPRESSION_QUALITY,
-  options?: { readonly rejectPollinationsPlaceholder?: boolean },
-): RenderToCanvasOutcome {
-  const canvas = document.createElement('canvas');
-  try {
-    const { width, height } = calculateEinkTargetDimensions(
-      img.naturalWidth || img.width,
-      img.naturalHeight || img.height,
-      maxWidth,
-    );
-    canvas.width = width;
-    canvas.height = height;
-
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) {
-      return { dataUrl: null, rejectedAsPlaceholder: false };
-    }
-
-    // Заливаем подложку чистым белым цветом #FFFFFF на случай прозрачных областей PNG
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(img, 0, 0, width, height);
-
-    try {
-      const imageData = ctx.getImageData(0, 0, width, height);
-      if (
-        options?.rejectPollinationsPlaceholder &&
-        isPollinationsPlaceholderRgba(imageData.data, width, height)
-      ) {
-        return { dataUrl: null, rejectedAsPlaceholder: true };
-      }
-      quantizeRgbaToEink16Grayscale(
-        imageData.data,
-        EINK_GRAYSCALE_CONTRAST_FACTOR,
-        EINK_WHITE_THRESHOLD,
+  const lastDot = normalized.lastIndexOf('. ');
+  if (lastDot > 0) {
+    const tail = normalized.slice(lastDot + 2).trim();
+    if (tail.length > 0 && tail.length <= maxLength - 24) {
+      const sceneBudget = maxLength - tail.length - 2;
+      const trimmedScene = trimPromptOnPhraseBoundary(
+        normalized.slice(0, lastDot),
+        sceneBudget,
       );
-      ctx.putImageData(imageData, 0, 0);
-    } catch {
-      // Если пиксельный доступ ограничен CORS, используем стандартный экспорт
-    }
-
-    return {
-      dataUrl: exportCanvasToEinkDataUrl(canvas, quality),
-      rejectedAsPlaceholder: false,
-    };
-  } finally {
-    // Явно обнуляем размеры временного canvas для мгновенного освобождения ОЗУ (2 ГБ на Darwin X)
-    canvas.width = 0;
-    canvas.height = 0;
-  }
-}
-
-/**
- * Клиентское сжатие и конвертация любого изображения (data URL или blob URL от Gemini / Pollinations.ai)
- * в лёгкий ч/б WebP (16 градаций серого с чистым белым #FFFFFF фоном, качество 0.75, fallback на JPEG 0.75)
- * с мгновенным освобождением памяти временного `<canvas>`.
- * Если включён `rejectPollinationsPlaceholder` и обнаружена цветная заглушка или нижний баннер лимита,
- * отбрасывает картинку и возвращает `null`.
- * В среде без DOM/Canvas (например, в unit-тестах Node.js) возвращает исходный URL.
- */
-export async function compressImageForEink(
-  dataUrlOrBlobUrl: string,
-  maxWidth: number = EINK_ENGRAVING_MAX_WIDTH_PX,
-  options?: { readonly rejectPollinationsPlaceholder?: boolean },
-): Promise<string | null> {
-  if (
-    typeof window === 'undefined' ||
-    typeof document === 'undefined' ||
-    typeof Image === 'undefined'
-  ) {
-    return dataUrlOrBlobUrl;
-  }
-
-  return new Promise<string | null>((resolve) => {
-    const img = new Image();
-    const cleanupImage = () => {
-      img.onload = null;
-      img.onerror = null;
-      img.src = '';
-    };
-
-    try {
-      if (!dataUrlOrBlobUrl.startsWith('data:') && !dataUrlOrBlobUrl.startsWith('blob:')) {
-        img.crossOrigin = 'anonymous';
-      }
-
-      img.onload = () => {
-        try {
-          const outcome = renderImageToEinkCanvasResult(
-            img,
-            maxWidth,
-            EINK_COMPRESSION_QUALITY,
-            options,
-          );
-          if (outcome.rejectedAsPlaceholder) {
-            resolve(null);
-            return;
-          }
-          if (!outcome.dataUrl && options?.rejectPollinationsPlaceholder) {
-            resolve(null);
-            return;
-          }
-          resolve(outcome.dataUrl || dataUrlOrBlobUrl);
-        } catch {
-          resolve(options?.rejectPollinationsPlaceholder ? null : dataUrlOrBlobUrl);
-        } finally {
-          cleanupImage();
-        }
-      };
-
-      img.onerror = () => {
-        cleanupImage();
-        resolve(options?.rejectPollinationsPlaceholder ? null : dataUrlOrBlobUrl);
-      };
-
-      img.src = dataUrlOrBlobUrl;
-    } catch {
-      cleanupImage();
-      resolve(options?.rejectPollinationsPlaceholder ? null : dataUrlOrBlobUrl);
-    }
-  });
-}
-
-/**
- * Обратно совместимая обёртка над `compressImageForEink`.
- */
-export async function compressImageDataUrl(
-  rawDataUrl: string,
-  maxWidth: number = EINK_ENGRAVING_MAX_WIDTH_PX,
-): Promise<string> {
-  const result = await compressImageForEink(rawDataUrl, maxWidth);
-  return result ?? rawDataUrl;
-}
-
-/**
- * Проверяет, вернул ли Gemini Image API ошибку (400, 401, 403, 404, 429, 5xx,
- * `PROXY_GENERATION_DISABLED`, сетевой сбой или ограничение региона), при которой нужно
- * перейти к резерву Pollinations.ai.
- */
-export function isGeminiImageFallbackError(error: unknown): boolean {
-  if (!error) return false;
-
-  let statusCode: number | null = null;
-  const parts: string[] = [];
-
-  if (typeof error === 'object') {
-    const errObj = error as {
-      status?: unknown;
-      code?: unknown;
-      message?: unknown;
-      error?: { code?: unknown; status?: unknown; message?: unknown };
-    };
-    for (const candidate of [errObj.status, errObj.code, errObj.error?.code]) {
-      if (typeof candidate === 'number' && Number.isFinite(candidate)) {
-        statusCode = candidate;
-        break;
+      if (trimmedScene.length > 0) {
+        return `${trimmedScene}. ${tail}`;
       }
     }
-    if (typeof errObj.message === 'string') parts.push(errObj.message);
-    if (typeof errObj.error?.message === 'string') parts.push(errObj.error.message);
-  } else if (typeof error === 'string') {
-    parts.push(error);
   }
 
-  try {
-    const serialized = JSON.stringify(error);
-    if (serialized && serialized !== '{}') {
-      parts.push(serialized);
-    }
-  } catch {
-    // Игнорируем циклические объекты
-  }
-
-  if (
-    statusCode === 400 ||
-    statusCode === 401 ||
-    statusCode === 403 ||
-    statusCode === 404 ||
-    statusCode === 429 ||
-    (statusCode !== null && statusCode >= 500)
-  ) {
-    return true;
-  }
-
-  const normalized = parts.join(' ').toLowerCase();
-  return (
-    normalized.includes('"code":429') ||
-    normalized.includes('"code": 429') ||
-    normalized.includes('status 429') ||
-    normalized.includes('resource_exhausted') ||
-    normalized.includes('quota') ||
-    normalized.includes('too many requests') ||
-    normalized.includes('"code":403') ||
-    normalized.includes('"code": 403') ||
-    normalized.includes('status 403') ||
-    normalized.includes('permission_denied') ||
-    normalized.includes('billing') ||
-    normalized.includes('forbidden') ||
-    normalized.includes('proxy_generation_disabled') ||
-    normalized.includes('"code":404') ||
-    normalized.includes('"code": 404') ||
-    normalized.includes('status 404') ||
-    normalized.includes('not_found') ||
-    normalized.includes('is not found') ||
-    normalized.includes('model not found') ||
-    normalized.includes('"code":400') ||
-    normalized.includes('"code": 400') ||
-    normalized.includes('status 400') ||
-    normalized.includes('invalid_argument') ||
-    normalized.includes('failed_precondition') ||
-    normalized.includes('"code":401') ||
-    normalized.includes('"code": 401') ||
-    normalized.includes('unauthenticated') ||
-    normalized.includes('failed to fetch') ||
-    normalized.includes('networkerror') ||
-    normalized.includes('network error') ||
-    normalized.includes('timeout') ||
-    normalized.includes('econnreset')
-  );
+  return trimPromptOnPhraseBoundary(normalized, maxLength);
 }
 
-/**
- * Вычисляет детерминированный положительный seed из строки (для воспроизводимости иллюстраций).
- */
-export function computeDeterministicSeed(input: string): number {
+export function computePromptSeed(text: string, forceRandom: boolean = false): number {
+  if (forceRandom) {
+    return Math.floor(Math.random() * 900_000) + 100_000;
+  }
   let hash = 2166136261;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
-  return (Math.abs(hash) % 99_999_999) + 1;
+  return ((hash >>> 0) % 900_000) + 100_000;
 }
 
-/**
- * Формирует прямой URL бесплатного резервного генератора Pollinations.ai:
- * `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${w}&height=${h}&model=flux&nologo=true&seed=${seed}`
- */
 export function buildPollinationsImageUrl(params: {
   readonly prompt: string;
   readonly width: number;
   readonly height: number;
   readonly seed: number;
 }): string {
-  const sanitizedPrompt = params.prompt
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, POLLINATIONS_PROMPT_MAX_LENGTH);
-  const encodedPrompt = encodeURIComponent(sanitizedPrompt);
-  const width = Math.max(64, Math.round(params.width));
-  const height = Math.max(64, Math.round(params.height));
-  const seed = Math.max(1, Math.round(Math.abs(params.seed)));
-  return `${POLLINATIONS_IMAGE_BASE_URL}/${encodedPrompt}?width=${width}&height=${height}&model=flux&nologo=true&seed=${seed}`;
+  const cleanPrompt = clampPollinationsPromptPreservingTail(
+    params.prompt,
+    POLLINATIONS_PROMPT_MAX_LENGTH,
+  );
+  return `https://image.pollinations.ai/prompt/${encodeURIComponent(
+    cleanPrompt,
+  )}?width=${params.width}&height=${params.height}&model=flux&nologo=true&seed=${params.seed}`;
 }
 
-/**
- * Формирует URL серверного прокси `/api/pollinations-image` (для веб-режима с `server.ts`,
- * чтобы сервер запрашивал Pollinations.ai без заголовка `Origin` и блокировки Cloudflare Turnstile 403).
- */
 export function buildPollinationsProxyUrl(params: {
   readonly prompt: string;
   readonly width: number;
   readonly height: number;
   readonly seed: number;
 }): string {
-  const sanitizedPrompt = params.prompt
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, POLLINATIONS_PROMPT_MAX_LENGTH);
-  const width = Math.max(64, Math.round(params.width));
-  const height = Math.max(64, Math.round(params.height));
-  const seed = Math.max(1, Math.round(Math.abs(params.seed)));
-  const search = new URLSearchParams({
-    prompt: sanitizedPrompt,
-    width: String(width),
-    height: String(height),
-    model: 'flux',
-    nologo: 'true',
-    seed: String(seed),
+  const cleanPrompt = clampPollinationsPromptPreservingTail(
+    params.prompt,
+    POLLINATIONS_PROMPT_MAX_LENGTH,
+  );
+  const query = new URLSearchParams({
+    prompt: cleanPrompt,
+    width: String(params.width),
+    height: String(params.height),
+    seed: String(params.seed),
   });
-  return `${POLLINATIONS_PROXY_PATH}?${search.toString()}`;
+  return `/api/pollinations-image?${query.toString()}`;
 }
 
-export function isStaticOrCapacitorRuntime(): boolean {
-  if (serverPollinationsProxyUnavailable) {
+function extractImageErrorText(error: unknown): string {
+  const parts: string[] = [];
+  if (error instanceof Error) {
+    parts.push(error.message);
+  } else if (typeof error === 'string') {
+    parts.push(error);
+  }
+  try {
+    const serialized = JSON.stringify(error ?? '');
+    if (serialized && serialized !== '{}') {
+      parts.push(serialized);
+    }
+  } catch {
+    // Игнорируем циклические объекты
+  }
+  return parts.join(' ');
+}
+
+/**
+ * Распознаёт ошибки Gemini Image API (429 / 403 / 404 — квота Free Tier,
+ * отсутствие биллинга или недоступность модели), при которых следует переключиться
+ * на бесплатный резервный генератор Pollinations.ai.
+ */
+export function isGeminiImageFallbackError(error: unknown): boolean {
+  if (!error) return false;
+  if (isProxyGenerationDisabledError(error)) {
     return true;
   }
-  if (typeof window === 'undefined') {
+  if (typeof error === 'object') {
+    const record = error as { status?: unknown; code?: unknown };
+    if (
+      record.status === 429 ||
+      record.status === 403 ||
+      record.status === 404 ||
+      record.code === 429 ||
+      record.code === 403 ||
+      record.code === 404
+    ) {
+      return true;
+    }
+  }
+  const normalized = extractImageErrorText(error).toLowerCase();
+  return (
+    normalized.includes('429') ||
+    normalized.includes('403') ||
+    normalized.includes('404') ||
+    normalized.includes('resource_exhausted') ||
+    normalized.includes('permission_denied') ||
+    normalized.includes('not_found') ||
+    normalized.includes('is not found') ||
+    normalized.includes('requested entity was not found') ||
+    normalized.includes('quota') ||
+    normalized.includes('billing') ||
+    normalized.includes('free tier') ||
+    normalized.includes('rate limit')
+  );
+}
+
+/**
+ * Шаг 5: Детектор заглушки Pollinations.ai («Free limit reached» с пчелой).
+ * Анализирует нижние 18% изображения: если это чистый белый прямоугольник
+ * (сплошные белые поля слева/справа и горизонтальные белые отступы)
+ * с небольшим тёмным текстом по центру — возвращает `true`.
+ */
+export function detectPollinationsLimitPlaceholder(imageData: {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8ClampedArray;
+}): boolean {
+  const { width, height, data } = imageData;
+  if (width < 20 || height < 20 || data.length < width * height * 4) {
     return false;
   }
-  const protocol = window.location?.protocol ?? '';
-  if (protocol === 'capacitor:' || protocol === 'file:') {
-    return true;
-  }
-  const cap = (
-    window as unknown as {
-      Capacitor?: { isNativePlatform?: () => boolean };
-    }
-  ).Capacitor;
-  return Boolean(cap?.isNativePlatform?.());
-}
 
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  const runtimeBuffer = (
-    globalThis as {
-      Buffer?: { from: (arr: Uint8Array) => { toString: (enc: string) => string } };
-    }
-  ).Buffer;
-  if (runtimeBuffer) {
-    return runtimeBuffer.from(bytes).toString('base64');
+  const bandTop = Math.floor(height * 0.82);
+  const bandHeight = height - bandTop;
+  if (bandHeight < 4) {
+    return false;
   }
 
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
+  const leftMarginEnd = Math.floor(width * 0.2);
+  const rightMarginStart = Math.ceil(width * 0.8);
 
-async function blobToDataUrl(
-  blob: Blob,
-  fallbackMimeType: string = 'image/jpeg',
-): Promise<string | null> {
-  if (typeof FileReader !== 'undefined') {
-    const readerResult = await new Promise<string | null>((resolve) => {
-      try {
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          resolve(typeof reader.result === 'string' ? reader.result : null);
-        };
-        reader.onerror = () => resolve(null);
-        reader.readAsDataURL(blob);
-      } catch {
-        resolve(null);
+  let sideTotal = 0;
+  let sideWhite = 0;
+  let centerTotal = 0;
+  let centerWhite = 0;
+  let centerDark = 0;
+
+  let pureWhitePaddingRowsTop = 0;
+  let pureWhitePaddingRowsBottom = 0;
+  const topPaddingCheckEnd = bandTop + Math.max(1, Math.floor(bandHeight * 0.3));
+  const bottomPaddingCheckStart = height - Math.max(1, Math.floor(bandHeight * 0.25));
+
+  for (let y = bandTop; y < height; y++) {
+    let rowWhiteCount = 0;
+    for (let x = 0; x < width; x++) {
+      const idx = (y * width + x) * 4;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const isWhite = r >= 242 && g >= 242 && b >= 242;
+      const isDarkText = r < 225 || g < 225 || b < 225;
+
+      if (isWhite) {
+        rowWhiteCount++;
       }
-    });
-    if (readerResult && readerResult.startsWith('data:image/')) {
-      return readerResult;
+
+      if (x < leftMarginEnd || x >= rightMarginStart) {
+        sideTotal++;
+        if (isWhite) sideWhite++;
+      } else {
+        centerTotal++;
+        if (isWhite) centerWhite++;
+        if (isDarkText) centerDark++;
+      }
+    }
+
+    const rowWhiteRatio = rowWhiteCount / width;
+    if (y < topPaddingCheckEnd && rowWhiteRatio >= 0.98) {
+      pureWhitePaddingRowsTop++;
+    }
+    if (y >= bottomPaddingCheckStart && rowWhiteRatio >= 0.98) {
+      pureWhitePaddingRowsBottom++;
     }
   }
 
-  if (typeof blob.arrayBuffer === 'function') {
-    const buffer = await blob.arrayBuffer();
-    if (buffer.byteLength === 0) {
-      return null;
+  if (sideTotal === 0 || centerTotal === 0) {
+    return false;
+  }
+
+  const sideWhiteRatio = sideWhite / sideTotal;
+  const centerWhiteRatio = centerWhite / centerTotal;
+  const centerDarkRatio = centerDark / centerTotal;
+
+  // Белый прямоугольник: почти 100% белый фон по бокам, преимущественно белый центр,
+  // небольшая концентрация тёмных пикселей текста по центру и чистая белая кайма сверху/снизу
+  return (
+    sideWhiteRatio >= 0.97 &&
+    centerWhiteRatio >= 0.78 &&
+    centerDarkRatio >= 0.002 &&
+    centerDarkRatio <= 0.2 &&
+    pureWhitePaddingRowsTop >= 1 &&
+    pureWhitePaddingRowsBottom >= 1
+  );
+}
+
+/**
+ * Фильтр цветных абстрактных заглушек Pollinations.ai (Задача T174):
+ * если более 15% пикселей обладают высокой цветовой насыщенностью (`max(R,G,B) - min(R,G,B) > 45`),
+ * изображение отбраковывается как нерелевантная цветная заглушка.
+ */
+export function detectPollinationsColorPlaceholder(imageData: {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8ClampedArray;
+}): boolean {
+  const { width, height, data } = imageData;
+  const totalPixels = width * height;
+  if (totalPixels < 4 || data.length < totalPixels * 4) {
+    return false;
+  }
+
+  let colorfulPixels = 0;
+  for (let i = 0; i < totalPixels * 4; i += 4) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    if (chroma > 45) {
+      colorfulPixels += 1;
     }
-    const mimeType =
-      blob.type && blob.type.startsWith('image/') ? blob.type : fallbackMimeType;
-    return `data:${mimeType};base64,${arrayBufferToBase64(buffer)}`;
+  }
+
+  return colorfulPixels / totalPixels > 0.15;
+}
+
+const BAYER_4X4_OFFSETS: readonly number[] = [
+  -0.46875, 0.03125, -0.34375, 0.15625,
+  0.28125, -0.21875, 0.40625, -0.09375,
+  -0.28125, 0.21875, -0.40625, 0.09375,
+  0.46875, -0.03125, 0.34375, -0.15625,
+];
+
+/**
+ * Квантование RGBA-буфера в 16 градаций серого E Ink Carta 1300 (`0, 17, 34, ..., 255`)
+ * с мягким гамма-подъёмом теней (`shadowGamma = 0.74`), щадящим контрастом (`1.15`),
+ * сохранением полутонов (`whiteClipThreshold = 230`) и опциональным Bayer 4×4 дизерингом.
+ */
+export function quantizeRgbaToEink16Grayscale(
+  data: Uint8ClampedArray,
+  options?: {
+    readonly contrastFactor?: number;
+    readonly whiteClipThreshold?: number;
+    readonly shadowGamma?: number;
+    readonly width?: number;
+  },
+): Uint8ClampedArray {
+  const contrastFactor = options?.contrastFactor ?? EINK_QUANTIZE_CONTRAST_FACTOR;
+  const whiteClipThreshold = options?.whiteClipThreshold ?? EINK_WHITE_CLIP_THRESHOLD;
+  const shadowGamma = options?.shadowGamma ?? EINK_SHADOW_GAMMA;
+  const width = options?.width && options.width > 0 ? Math.floor(options.width) : 0;
+  const out = new Uint8ClampedArray(data.length);
+  const limit = data.length - (data.length % 4);
+
+  for (let i = 0; i < limit; i += 4) {
+    const alpha = data[i + 3] / 255;
+    const r = data[i] * alpha + 255 * (1 - alpha);
+    const g = data[i + 1] * alpha + 255 * (1 - alpha);
+    const b = data[i + 2] * alpha + 255 * (1 - alpha);
+
+    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    const lifted = luma <= 0 ? 0 : 255 * Math.pow(luma / 255, shadowGamma);
+    const contrasted = Math.max(0, Math.min(255, (lifted - 128) * contrastFactor + 128));
+
+    let level: number;
+    if (contrasted > whiteClipThreshold) {
+      level = 255;
+    } else if (width > 0) {
+      const pixelIndex = i >> 2;
+      const x = pixelIndex % width;
+      const y = Math.floor(pixelIndex / width);
+      const dither = BAYER_4X4_OFFSETS[((y & 3) << 2) + (x & 3)] * 17;
+      level = Math.min(255, Math.max(0, Math.round((contrasted + dither) / 17) * 17));
+    } else {
+      level = Math.min(255, Math.max(0, Math.round(contrasted / 17) * 17));
+    }
+
+    out[i] = level;
+    out[i + 1] = level;
+    out[i + 2] = level;
+    out[i + 3] = 255;
+  }
+
+  return out;
+}
+
+function encodeCanvasForEink(
+  canvas: HTMLCanvasElement,
+  quality: number = EINK_COMPRESSION_QUALITY,
+): string | null {
+  try {
+    const webp = canvas.toDataURL('image/webp', quality);
+    if (webp && webp.startsWith('data:image/webp')) {
+      return webp;
+    }
+  } catch {
+    // Старые Android WebView без поддержки WebP-кодирования откатываются в JPEG
+  }
+
+  try {
+    const jpeg = canvas.toDataURL('image/jpeg', quality);
+    if (jpeg && jpeg.startsWith('data:image/jpeg')) {
+      return jpeg;
+    }
+  } catch {
+    // Игнорируем сбой кодирования
   }
 
   return null;
 }
 
-interface ImageCanvasLoadResult {
-  readonly url: string | null;
-  readonly reason: IllustrationFailureReason | null;
-}
-
-async function loadImageUrlViaCanvasForEink(
-  url: string,
-  timeoutMs: number,
-  maxWidth: number = EINK_ENGRAVING_MAX_WIDTH_PX,
-): Promise<ImageCanvasLoadResult> {
-  if (
-    typeof window === 'undefined' ||
-    typeof document === 'undefined' ||
-    typeof Image === 'undefined' ||
-    timeoutMs <= 0
-  ) {
-    return { url: null, reason: 'pollinations_unavailable' };
-  }
-
-  return new Promise<ImageCanvasLoadResult>((resolve) => {
-    let settled = false;
-    const img = new Image();
-
-    const finish = (result: ImageCanvasLoadResult) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      img.onload = null;
-      img.onerror = null;
-      img.src = '';
-      resolve(result);
-    };
-
-    const timer = setTimeout(
-      () => finish({ url: null, reason: 'pollinations_timeout' }),
-      timeoutMs,
-    );
-
-    try {
-      // Приоритетный путь для статических сборок / Android APK:
-      // загрузка через new Image() с crossOrigin = 'anonymous' и проверка на <canvas>
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        try {
-          const outcome = renderImageToEinkCanvasResult(
-            img,
-            maxWidth,
-            EINK_COMPRESSION_QUALITY,
-            { rejectPollinationsPlaceholder: true },
-          );
-          if (outcome.rejectedAsPlaceholder) {
-            finish({ url: null, reason: 'pollinations_placeholder' });
-            return;
-          }
-          finish({
-            url: outcome.dataUrl,
-            reason: outcome.dataUrl ? null : 'pollinations_overloaded',
-          });
-        } catch {
-          finish({ url: null, reason: 'pollinations_overloaded' });
-        }
-      };
-      img.onerror = () => finish({ url: null, reason: 'pollinations_overloaded' });
-      img.src = url;
-    } catch {
-      finish({ url: null, reason: 'pollinations_overloaded' });
-    }
-  });
-}
-
-async function processImageResponseForEink(
-  response: Response,
+function renderImageElementToEinkDataUrl(
+  img: HTMLImageElement,
   maxWidth: number,
-): Promise<ImageCanvasLoadResult> {
-  if (
-    typeof response.blob === 'function' &&
-    typeof window !== 'undefined' &&
-    typeof URL !== 'undefined' &&
-    typeof URL.createObjectURL === 'function'
-  ) {
-    const blob = await response.blob();
-    const blobUrl = URL.createObjectURL(blob);
-    try {
-      const compressed = await compressImageForEink(blobUrl, maxWidth, {
-        rejectPollinationsPlaceholder: true,
-      });
-      if (compressed === null) {
-        return { url: null, reason: 'pollinations_placeholder' };
-      }
-      if (compressed.startsWith('data:image/')) {
-        return { url: compressed, reason: null };
-      }
-      const fallbackDataUrl = await blobToDataUrl(blob, 'image/jpeg');
-      if (fallbackDataUrl) {
-        const compressedFallback = await compressImageForEink(
-          fallbackDataUrl,
-          maxWidth,
-          { rejectPollinationsPlaceholder: true },
-        );
-        return {
-          url: compressedFallback,
-          reason: compressedFallback ? null : 'pollinations_placeholder',
-        };
-      }
-      return { url: null, reason: 'pollinations_overloaded' };
-    } finally {
-      URL.revokeObjectURL(blobUrl);
+  quality: number,
+  rejectPollinationsPlaceholders: boolean,
+): string | null {
+  const srcWidth = img.naturalWidth || img.width;
+  const srcHeight = img.naturalHeight || img.height;
+  if (!srcWidth || !srcHeight) {
+    return null;
+  }
+
+  if (rejectPollinationsPlaceholders) {
+    const inspectMaxWidth = Math.min(srcWidth, 512);
+    const inspectScale = inspectMaxWidth / srcWidth;
+    const inspectWidth = Math.max(20, Math.round(srcWidth * inspectScale));
+    const inspectHeight = Math.max(20, Math.round(srcHeight * inspectScale));
+
+    const inspectCanvas = document.createElement('canvas');
+    inspectCanvas.width = inspectWidth;
+    inspectCanvas.height = inspectHeight;
+    const inspectCtx = inspectCanvas.getContext('2d');
+    if (!inspectCtx) {
+      return null;
+    }
+    inspectCtx.fillStyle = '#FFFFFF';
+    inspectCtx.fillRect(0, 0, inspectWidth, inspectHeight);
+    inspectCtx.drawImage(img, 0, 0, inspectWidth, inspectHeight);
+
+    const inspectData = inspectCtx.getImageData(0, 0, inspectWidth, inspectHeight);
+    if (
+      detectPollinationsLimitPlaceholder(inspectData) ||
+      detectPollinationsColorPlaceholder(inspectData)
+    ) {
+      return null;
     }
   }
 
-  let rawDataUrl: string | null = null;
-  if (typeof response.blob === 'function') {
-    const blob = await response.blob();
-    rawDataUrl = await blobToDataUrl(blob, 'image/jpeg');
-  } else if (typeof response.arrayBuffer === 'function') {
-    const buffer = await response.arrayBuffer();
-    if (buffer.byteLength > 0) {
-      rawDataUrl = `data:image/jpeg;base64,${arrayBufferToBase64(buffer)}`;
-    }
+  const scale = srcWidth > maxWidth ? maxWidth / srcWidth : 1;
+  const targetWidth = Math.max(1, Math.round(srcWidth * scale));
+  const targetHeight = Math.max(1, Math.round(srcHeight * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetWidth;
+  canvas.height = targetHeight;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return null;
   }
 
-  if (!rawDataUrl) {
-    return { url: null, reason: 'pollinations_overloaded' };
-  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, targetWidth, targetHeight);
+  ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
 
-  const compressed = await compressImageForEink(rawDataUrl, maxWidth, {
-    rejectPollinationsPlaceholder: true,
+  const imageData = ctx.getImageData(0, 0, targetWidth, targetHeight);
+  const quantized = quantizeRgbaToEink16Grayscale(imageData.data, {
+    width: targetWidth,
   });
-  if (compressed === null) {
-    return { url: null, reason: 'pollinations_placeholder' };
-  }
-  if (
-    compressed.startsWith('data:image/webp;base64,') ||
-    compressed.startsWith('data:image/jpeg;base64,')
-  ) {
-    return { url: compressed, reason: null };
-  }
-  const base64Index = compressed.indexOf(';base64,');
-  if (base64Index !== -1) {
-    return {
-      url: `data:image/jpeg;base64,${compressed.slice(
-        base64Index + ';base64,'.length,
-      )}`,
-      reason: null,
-    };
-  }
+  imageData.data.set(quantized);
+  ctx.putImageData(imageData, 0, 0);
 
-  return { url: null, reason: 'pollinations_overloaded' };
-}
-
-async function fetchViaUrlWithTimeout(
-  url: string,
-  timeoutMs: number,
-  maxWidth: number,
-  fetchImpl: typeof fetch,
-): Promise<{
-  readonly result: ImageCanvasLoadResult;
-  readonly proxyMissing: boolean;
-}> {
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = setTimeout(() => {
-    controller?.abort();
-  }, timeoutMs);
-
-  try {
-    const response = await fetchImpl(url, {
-      method: 'GET',
-      signal: controller?.signal,
-    });
-    clearTimeout(timer);
-
-    const contentType = response.headers?.get?.('content-type')?.toLowerCase() ?? '';
-    if (response.status === 404 || (response.ok && contentType.includes('text/html'))) {
-      return {
-        result: { url: null, reason: 'pollinations_unavailable' },
-        proxyMissing: true,
-      };
-    }
-
-    if (response.ok && (!contentType || contentType.startsWith('image/'))) {
-      const processed = await processImageResponseForEink(response, maxWidth);
-      return { result: processed, proxyMissing: false };
-    }
-
-    return {
-      result: {
-        url: null,
-        reason: response.status === 504 ? 'pollinations_timeout' : 'pollinations_overloaded',
-      },
-      proxyMissing: false,
-    };
-  } catch (error) {
-    clearTimeout(timer);
-    const isAbort =
-      error instanceof Error &&
-      (error.name === 'AbortError' || error.message.toLowerCase().includes('abort'));
-    return {
-      result: {
-        url: null,
-        reason: isAbort ? 'pollinations_timeout' : 'pollinations_overloaded',
-      },
-      proxyMissing: false,
-    };
-  }
-}
-
-async function fetchPollinationsDetailed(params: {
-  readonly directUrl: string;
-  readonly proxyUrl?: string;
-  readonly timeoutMs: number;
-  readonly maxWidth: number;
-  readonly fetchFn?: typeof fetch;
-}): Promise<ImageCanvasLoadResult> {
-  const startedAt = Date.now();
-
-  // В тестах с инъекцией fetchFn или в Node.js напрямую используем fetchFn(directUrl)
-  if (params.fetchFn || typeof window === 'undefined') {
-    const fetchImpl = params.fetchFn ?? (typeof fetch === 'function' ? fetch : undefined);
-    if (fetchImpl) {
-      const { result } = await fetchViaUrlWithTimeout(
-        params.directUrl,
-        params.timeoutMs,
-        params.maxWidth,
-        fetchImpl,
-      );
-      if (result.url || result.reason === 'pollinations_placeholder') {
-        return result;
-      }
-      if (typeof window === 'undefined') {
-        return result;
-      }
-    }
-    const remainingMs = params.timeoutMs - (Date.now() - startedAt);
-    if (remainingMs > 300) {
-      return await loadImageUrlViaCanvasForEink(params.directUrl, remainingMs, params.maxWidth);
-    }
-    return { url: null, reason: 'pollinations_timeout' };
-  }
-
-  // Приоритетный путь для статических сборок и Android APK (Capacitor / file: / 404 от /api):
-  // сразу загружаем через new Image() с crossOrigin = 'anonymous' на <canvas>.
-  if (isStaticOrCapacitorRuntime() || !params.proxyUrl) {
-    return await loadImageUrlViaCanvasForEink(
-      params.directUrl,
-      params.timeoutMs,
-      params.maxWidth,
-    );
-  }
-
-  // В веб-среде с Node/Express (`server.ts`) пробуем серверный прокси /api/pollinations-image без Origin
-  const browserFetch = typeof fetch === 'function' ? fetch : undefined;
-  if (browserFetch) {
-    const { result, proxyMissing } = await fetchViaUrlWithTimeout(
-      params.proxyUrl,
-      params.timeoutMs,
-      params.maxWidth,
-      browserFetch,
-    );
-
-    if (proxyMissing) {
-      serverPollinationsProxyUnavailable = true;
-      const remainingMs = params.timeoutMs - (Date.now() - startedAt);
-      if (remainingMs > 300) {
-        return await loadImageUrlViaCanvasForEink(
-          params.directUrl,
-          remainingMs,
-          params.maxWidth,
-        );
-      }
-      return { url: null, reason: 'pollinations_timeout' };
-    }
-
-    if (result.url || result.reason === 'pollinations_placeholder') {
-      return result;
-    }
-
-    return result;
-  }
-
-  return await loadImageUrlViaCanvasForEink(params.directUrl, params.timeoutMs, params.maxWidth);
+  return encodeCanvasForEink(canvas, quality);
 }
 
 /**
- * Загружает изображение с Pollinations.ai с жёстким таймаутом (по умолчанию 10 секунд),
- * использует прокси `/api/pollinations-image` в серверной среде или `new Image()` (`crossOrigin = 'anonymous'`)
- * в статической сборке / Capacitor APK, отсеивает цветные и текстовые заглушки и сжимает в лёгкий ч/б WebP (0.75).
- * При таймауте, сбое или заглушке возвращает `null`.
+ * Сжимает, квантует под 16 градаций E Ink и масштабирует base64 data-URI изображения
+ * на браузерном `<canvas>` до ширины не более `maxWidth` (`420px` обложки / `600px` панорамы)
+ * в формат WebP (`0.75`) с fallback в JPEG.
+ * В среде без DOM/Canvas (например, в unit-тестах Node.js) возвращает исходный data-URI.
  */
-export async function fetchPollinationsIllustrationAsJpeg(
-  url: string,
-  options?: {
-    readonly timeoutMs?: number;
-    readonly maxWidth?: number;
-    readonly proxyUrl?: string;
-    readonly fetchFn?: typeof fetch;
-  },
-): Promise<string | null> {
-  const outcome = await fetchPollinationsDetailed({
-    directUrl: url,
-    proxyUrl: options?.proxyUrl,
-    timeoutMs: options?.timeoutMs ?? POLLINATIONS_TIMEOUT_MS,
-    maxWidth: options?.maxWidth ?? EINK_ENGRAVING_MAX_WIDTH_PX,
-    fetchFn: options?.fetchFn,
+export async function compressImageDataUrl(
+  rawDataUrl: string,
+  maxWidth: number = EINK_COVER_MAX_WIDTH_PX,
+  quality: number = EINK_COMPRESSION_QUALITY,
+): Promise<string> {
+  if (
+    typeof window === 'undefined' ||
+    typeof document === 'undefined' ||
+    typeof Image === 'undefined'
+  ) {
+    return rawDataUrl;
+  }
+
+  return new Promise<string>((resolve) => {
+    try {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const converted = renderImageElementToEinkDataUrl(
+            img,
+            maxWidth,
+            quality,
+            false,
+          );
+          resolve(converted ?? rawDataUrl);
+        } catch {
+          resolve(rawDataUrl);
+        }
+      };
+
+      img.onerror = () => {
+        resolve(rawDataUrl);
+      };
+
+      img.src = rawDataUrl;
+    } catch {
+      resolve(rawDataUrl);
+    }
   });
-  return outcome.url;
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  if (typeof FileReader !== 'undefined') {
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        if (typeof reader.result === 'string' && reader.result.startsWith('data:')) {
+          resolve(reader.result);
+        } else {
+          reject(new Error('FileReader returned empty result'));
+        }
+      };
+      reader.onerror = () => reject(new Error('FileReader error'));
+      reader.readAsDataURL(blob);
+    });
+  }
+  const buffer = await blob.arrayBuffer();
+  const mime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
+  return `data:${mime};base64,${arrayBufferToBase64(buffer)}`;
+}
+
+async function inspectAndConvertPollinationsDataUrl(
+  rawDataUrl: string,
+  maxWidth: number = EINK_COVER_MAX_WIDTH_PX,
+): Promise<string | null> {
+  if (
+    typeof window === 'undefined' ||
+    typeof document === 'undefined' ||
+    typeof Image === 'undefined'
+  ) {
+    if (rawDataUrl.startsWith('data:image/jpeg;base64,')) {
+      return rawDataUrl;
+    }
+    const commaIdx = rawDataUrl.indexOf(',');
+    if (commaIdx !== -1) {
+      return `data:image/jpeg;base64,${rawDataUrl.slice(commaIdx + 1)}`;
+    }
+    return null;
+  }
+
+  return await new Promise<string | null>((resolve) => {
+    try {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          resolve(
+            renderImageElementToEinkDataUrl(
+              img,
+              maxWidth,
+              EINK_COMPRESSION_QUALITY,
+              true,
+            ),
+          );
+        } catch {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = rawDataUrl;
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function loadPollinationsDirectImgNoReferrer(
+  directUrl: string,
+  timeoutMs: number,
+  maxWidth: number = EINK_COVER_MAX_WIDTH_PX,
+): Promise<string | null> {
+  if (
+    typeof window === 'undefined' ||
+    typeof document === 'undefined' ||
+    typeof Image === 'undefined'
+  ) {
+    return null;
+  }
+  return await new Promise<string | null>((resolve) => {
+    let settled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.referrerPolicy = 'no-referrer';
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(null);
+      }
+    }, timeoutMs);
+    img.onload = () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        try {
+          resolve(
+            renderImageElementToEinkDataUrl(
+              img,
+              maxWidth,
+              EINK_COMPRESSION_QUALITY,
+              true,
+            ),
+          );
+        } catch {
+          resolve(null);
+        }
+      }
+    };
+    img.onerror = () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(null);
+      }
+    };
+    img.src = directUrl;
+  });
+}
+
+async function requestPollinationsViaCapacitorHttp(
+  directUrl: string,
+  timeoutMs: number,
+  maxWidth: number,
+  previousRequestTime: number,
+): Promise<string | null> {
+  try {
+    const response = await CapacitorHttp.get({
+      url: directUrl,
+      responseType: 'blob',
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+      headers: {
+        Accept: 'image/*',
+      },
+    });
+
+    if (response.status === 402 || response.status === 429) {
+      lastPollinationsOutcome = 'rate_limited';
+      return null;
+    }
+
+    if (response.status < 200 || response.status >= 300) {
+      lastPollinationsRequestTime = previousRequestTime;
+      lastPollinationsOutcome = 'network_or_timeout';
+      return null;
+    }
+
+    const headerType =
+      response.headers?.['content-type'] ?? response.headers?.['Content-Type'] ?? '';
+    const normalizedMime =
+      typeof headerType === 'string' && headerType.toLowerCase().startsWith('image/')
+        ? headerType.split(';')[0].trim()
+        : 'image/jpeg';
+
+    if (typeof response.data !== 'string' || response.data.trim().length === 0) {
+      lastPollinationsRequestTime = previousRequestTime;
+      lastPollinationsOutcome = 'network_or_timeout';
+      return null;
+    }
+
+    const rawDataUrl = response.data.startsWith('data:')
+      ? response.data
+      : `data:${normalizedMime};base64,${response.data}`;
+    const converted = await inspectAndConvertPollinationsDataUrl(rawDataUrl, maxWidth);
+    if (!converted) {
+      lastPollinationsOutcome = 'placeholder';
+      return null;
+    }
+    lastPollinationsOutcome = 'success';
+    return converted;
+  } catch {
+    lastPollinationsRequestTime = previousRequestTime;
+    lastPollinationsOutcome = 'network_or_timeout';
+    return null;
+  }
+}
+
+async function requestPollinationsIllustration(params: {
+  readonly prompt: string;
+  readonly width: number;
+  readonly height: number;
+  readonly seed: number;
+  readonly maxOutputWidth?: number;
+  readonly fetchFn?: typeof fetch;
+  readonly nowFn?: () => number;
+  readonly timeoutMs?: number;
+}): Promise<string | null> {
+  const nowFn = params.nowFn ?? Date.now;
+  const now = nowFn();
+  const maxOutputWidth = params.maxOutputWidth ?? EINK_COVER_MAX_WIDTH_PX;
+
+  // Шаг 4: Умный таймер лимита 46 секунд — защита от заглушки «Free limit reached»
+  if (
+    lastPollinationsRequestTime > 0 &&
+    now - lastPollinationsRequestTime < POLLINATIONS_RATE_LIMIT_MS
+  ) {
+    lastPollinationsOutcome = 'cooldown';
+    return null;
+  }
+
+  const previousRequestTime = lastPollinationsRequestTime;
+  lastPollinationsRequestTime = now;
+  const directUrl = buildPollinationsImageUrl({
+    prompt: params.prompt,
+    width: params.width,
+    height: params.height,
+    seed: params.seed,
+  });
+  const timeoutMs = params.timeoutMs ?? POLLINATIONS_TIMEOUT_MS;
+
+  // В нативном Android APK используем точечный CapacitorHttp.get, чтобы обойти CORS и прогнать через <canvas>
+  if (typeof window !== 'undefined' && !params.fetchFn && Capacitor.isNativePlatform()) {
+    return await requestPollinationsViaCapacitorHttp(
+      directUrl,
+      timeoutMs,
+      maxOutputWidth,
+      previousRequestTime,
+    );
+  }
+
+  const fetchImpl = params.fetchFn ?? (typeof fetch === 'function' ? fetch : undefined);
+  if (!fetchImpl) {
+    lastPollinationsRequestTime = previousRequestTime;
+    lastPollinationsOutcome = 'network_or_timeout';
+    return null;
+  }
+
+  // В реальном браузере используем локальный прокси /api/pollinations-image (убирает Origin/Turnstile 403),
+  // а в unit-тестах (при переданном fetchFn или без window) — прямой URL.
+  const useSameOriginProxy = typeof window !== 'undefined' && !params.fetchFn;
+  const targetUrl = useSameOriginProxy
+    ? buildPollinationsProxyUrl({
+        prompt: params.prompt,
+        width: params.width,
+        height: params.height,
+        seed: params.seed,
+      })
+    : directUrl;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetchImpl(targetUrl, { signal: controller.signal });
+    const contentType = response.headers?.get?.('content-type')?.toLowerCase() ?? '';
+
+    // В статической сборке без server.ts загружаем напрямую через <img crossOrigin="anonymous">
+    // с обязательным прогоном через <canvas> для фильтра заглушек и E-Ink квантования.
+    if (
+      useSameOriginProxy &&
+      (response.status === 404 || contentType.includes('text/html'))
+    ) {
+      clearTimeout(timeoutId);
+      const loadedDirect = await loadPollinationsDirectImgNoReferrer(
+        directUrl,
+        timeoutMs,
+        maxOutputWidth,
+      );
+      if (loadedDirect) {
+        lastPollinationsOutcome = 'success';
+        return loadedDirect;
+      }
+      lastPollinationsRequestTime = previousRequestTime;
+      lastPollinationsOutcome = 'network_or_timeout';
+      return null;
+    }
+
+    if (!response.ok) {
+      if (response.status === 402 || response.status === 429) {
+        lastPollinationsOutcome = 'rate_limited';
+      } else {
+        lastPollinationsRequestTime = previousRequestTime;
+        lastPollinationsOutcome = 'network_or_timeout';
+      }
+      return null;
+    }
+
+    if (contentType && !contentType.startsWith('image/')) {
+      lastPollinationsRequestTime = previousRequestTime;
+      lastPollinationsOutcome = 'network_or_timeout';
+      return null;
+    }
+
+    const blob = await response.blob();
+    if (!blob || blob.size === 0) {
+      lastPollinationsRequestTime = previousRequestTime;
+      lastPollinationsOutcome = 'network_or_timeout';
+      return null;
+    }
+
+    const rawDataUrl = await blobToDataUrl(blob);
+    const converted = await inspectAndConvertPollinationsDataUrl(
+      rawDataUrl,
+      maxOutputWidth,
+    );
+    if (!converted) {
+      lastPollinationsOutcome = 'placeholder';
+      return null;
+    }
+    lastPollinationsOutcome = 'success';
+    return converted;
+  } catch {
+    // Шаг 3: При таймауте 10 сек или сетевом сбое откатываем таймер, чтобы игрок мог повторить сразу, и возвращаем null
+    lastPollinationsRequestTime = previousRequestTime;
+    lastPollinationsOutcome = 'network_or_timeout';
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 /**
@@ -1096,304 +1199,166 @@ export function extractInlineImageFromResponse(response: unknown): string | null
 
 export type SupportedIllustrationAspectRatio = '3:4' | '4:3' | '1:1' | '16:9' | '21:9';
 
-export interface IllustrationCascadeDeps {
-  readonly invokeGeminiImage?: (
-    modelName: string,
-    aspectRatio: SupportedIllustrationAspectRatio,
-    prompt: string,
-  ) => Promise<unknown>;
+export interface ImageGenerateContentClient {
+  models: {
+    generateContent: (params: {
+      model: string;
+      contents: {
+        parts: Array<{ text: string }>;
+      };
+      config: {
+        imageConfig: {
+          aspectRatio: SupportedIllustrationAspectRatio;
+        };
+      };
+    }) => Promise<unknown>;
+  };
+}
+
+export interface IllustrationRequestOptions {
+  readonly forceRefresh?: boolean;
+  readonly allowPollinationsWithoutKey?: boolean;
+  readonly storage?: KeyValueStorage;
+  readonly geminiClient?: ImageGenerateContentClient;
   readonly fetchFn?: typeof fetch;
-  readonly pollinationsTimeoutMs?: number;
   readonly nowFn?: () => number;
+  readonly timeoutMs?: number;
 }
 
-function buildPollinationsFailureNotice(
-  reason: IllustrationFailureReason | null,
-  cooldownRemainingSeconds: number,
-): string {
-  switch (reason) {
-    case 'missing_key':
-      return 'Подключите ключ Gemini или нажмите «Нарисовать обложку» для бесплатной отрисовки.';
-    case 'pollinations_cooldown':
-      return `Пауза лимита бесплатной отрисовки: повторите через ${cooldownRemainingSeconds} сек. или подключите ключ Gemini.`;
-    case 'pollinations_placeholder':
-      return 'Pollinations вернул цветную или лимитную заглушку вместо тушевой гравюры — подставлена классическая гравюра серии.';
-    case 'pollinations_timeout':
-      return 'Сервис Pollinations не успел ответить за 10 сек. — подставлена классическая гравюра серии.';
-    case 'pollinations_overloaded':
-    case 'pollinations_unavailable':
-    default:
-      return 'Бесплатный сервис Pollinations сейчас перегружен — подставлена классическая гравюра серии. Попробуйте снова чуть позже или с ключом Gemini.';
-  }
-}
-
-function isAspectRatioOnlyError(error: unknown): boolean {
-  const msg =
-    error instanceof Error
-      ? error.message.toLowerCase()
-      : typeof error === 'string'
-        ? error.toLowerCase()
-        : '';
-  return msg.includes('aspect') || msg.includes('ratio');
-}
-
-/**
- * Выполняет трёхступенчатый каскад генерации иллюстрации с детальным статусом причины при отказе:
- * 1) Gemini Image API (`gemini-3.1-flash-lite-image` -> `gemini-3.1-flash-image`) + `compressImageForEink`;
- *    Любой сбой шага Gemini (`PROXY_GENERATION_DISABLED`, `400`, `403`, `404`, `429`, `5xx`, сетевой сбой
- *    или текстовый ответ без картинки) гарантированно переводит каскад к шагу 2.
- * 2) Pollinations.ai (прокси `/api/pollinations-image` или `new Image()` с `crossOrigin = 'anonymous'`)
- *    с учётом паузы 46 сек. и детектором цветной/лимитной заглушки.
- * 3) Мгновенный офлайн-резерв (`url: null` + точная подсказка `userNotice`).
- */
-export async function requestIllustrationWithCascadeDetailed(params: {
-  readonly prompt: string;
-  readonly aspectRatio: SupportedIllustrationAspectRatio;
+async function requestIllustrationWithCascade(params: {
+  readonly geminiPrompt: string;
+  readonly geminiAspectRatio: SupportedIllustrationAspectRatio;
+  readonly pollinationsPrompt: string;
   readonly pollinationsWidth: number;
   readonly pollinationsHeight: number;
-  readonly einkMaxWidth: number;
+  readonly maxOutputWidth: number;
   readonly seed: number;
-  readonly allowPollinationsWithoutKey?: boolean;
-  readonly allowAnonymousPollinations?: boolean;
-  readonly storage?: KeyValueStorage;
-  readonly deps?: IllustrationCascadeDeps;
-}): Promise<IllustrationGenerationResult> {
-  const allowNoKeyPollinations = Boolean(
-    params.allowPollinationsWithoutKey ?? params.allowAnonymousPollinations,
-  );
-  const apiKey = params.deps?.invokeGeminiImage
-    ? 'TEST_KEY'
-    : await resolveVerifiedApiKey(params.storage);
-
-  if (!apiKey && !allowNoKeyPollinations) {
-    return {
-      url: null,
-      source: 'offline_fallback',
-      failureReason: 'missing_key',
-      cooldownRemainingSeconds: 0,
-      userNotice: buildPollinationsFailureNotice('missing_key', 0),
-    };
-  }
+  readonly options?: IllustrationRequestOptions;
+}): Promise<string | null> {
+  lastPollinationsOutcome = 'none';
+  const apiKey = await resolveVerifiedApiKey(params.options?.storage);
 
   if (apiKey) {
-    const modelsToTry =
-      cachedWorkingImageModel &&
-      IMAGE_MODEL_CANDIDATES.includes(
-        cachedWorkingImageModel as (typeof IMAGE_MODEL_CANDIDATES)[number],
-      )
-        ? [
-            cachedWorkingImageModel,
-            ...IMAGE_MODEL_CANDIDATES.filter((m) => m !== cachedWorkingImageModel),
-          ]
-        : [...IMAGE_MODEL_CANDIDATES];
+    // Шаг 1: Создаём экземпляр GoogleGenAI и пробуем актуальные модели Gemini Image API
+    const ai: ImageGenerateContentClient =
+      params.options?.geminiClient ?? new GoogleGenAI({ apiKey });
 
+    const modelsToTry = cachedWorkingImageModel
+      ? [
+          cachedWorkingImageModel,
+          ...IMAGE_MODEL_CANDIDATES.filter((m) => m !== cachedWorkingImageModel),
+        ]
+      : [...IMAGE_MODEL_CANDIDATES];
+
+    // Если запрошено ультраширокое соотношение "21:9", автоматически пробуем "16:9" как безопасный fallback
     const aspectRatiosToTry: SupportedIllustrationAspectRatio[] =
-      params.aspectRatio === '21:9' ? ['21:9', '16:9'] : [params.aspectRatio];
+      params.geminiAspectRatio === '21:9'
+        ? ['21:9', '16:9']
+        : [params.geminiAspectRatio];
 
-    const ai = params.deps?.invokeGeminiImage ? null : new GoogleGenAI({ apiKey });
+    let abortGeminiLoop = false;
 
-    // Шаг 1: Gemini Image API -> compressImageForEink
     for (const modelName of modelsToTry) {
+      if (abortGeminiLoop) break;
       for (const candidateAspectRatio of aspectRatiosToTry) {
         try {
-          const response = params.deps?.invokeGeminiImage
-            ? await params.deps.invokeGeminiImage(
-                modelName,
-                candidateAspectRatio,
-                params.prompt,
-              )
-            : await ai!.models.generateContent({
-                model: modelName,
-                contents: {
-                  parts: [{ text: params.prompt }],
-                },
-                config: {
-                  imageConfig: {
-                    aspectRatio: candidateAspectRatio,
-                  },
-                },
-              });
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: {
+              parts: [{ text: params.geminiPrompt }],
+            },
+            config: {
+              imageConfig: {
+                aspectRatio: candidateAspectRatio,
+              },
+            },
+          });
 
           const rawDataUrl = extractInlineImageFromResponse(response);
           if (rawDataUrl) {
             cachedWorkingImageModel = modelName;
-            const compressed = await compressImageForEink(rawDataUrl, params.einkMaxWidth);
-            if (compressed) {
-              return {
-                url: compressed,
-                source: 'gemini',
-                failureReason: null,
-                cooldownRemainingSeconds: 0,
-                userNotice: null,
-              };
-            }
+            return await compressImageDataUrl(
+              rawDataUrl,
+              params.maxOutputWidth,
+              EINK_COMPRESSION_QUALITY,
+            );
           }
         } catch (error) {
           if (cachedWorkingImageModel === modelName) {
             cachedWorkingImageModel = null;
           }
-          if (!isAspectRatioOnlyError(error)) {
+          if (isProxyGenerationDisabledError(error)) {
+            // Прокси-генерация Gemini отключена: сразу переходим к бесплатному резерву Pollinations.ai
+            abortGeminiLoop = true;
+            break;
+          }
+          if (isGeminiImageFallbackError(error)) {
+            // При ошибке квоты / биллинга / 404 сразу переходим к следующей модели
             break;
           }
         }
       }
     }
+  } else if (!params.options?.allowPollinationsWithoutKey) {
+    return null;
   }
 
-  // Шаг 2: Бесплатный резерв Pollinations.ai (при отсутствии ключа с флагом allowPollinationsWithoutKey
-  // ИЛИ при любом сбое / пустом ответе шага Gemini)
-  const now = (params.deps?.nowFn ?? Date.now)();
-  const elapsedMs = now - lastPollinationsRequestTime;
-  if (lastPollinationsRequestTime > 0 && elapsedMs < POLLINATIONS_COOLDOWN_MS) {
-    const remainingSec = Math.max(
-      1,
-      Math.ceil((POLLINATIONS_COOLDOWN_MS - elapsedMs) / 1000),
-    );
-    return {
-      url: null,
-      source: 'offline_fallback',
-      failureReason: 'pollinations_cooldown',
-      cooldownRemainingSeconds: remainingSec,
-      userNotice: buildPollinationsFailureNotice('pollinations_cooldown', remainingSec),
-    };
-  }
-  lastPollinationsRequestTime = now;
-
-  const pollinationsUrl = buildPollinationsImageUrl({
-    prompt: params.prompt,
+  // Шаг 2: Бесплатный резерв Pollinations.ai (при любой неудаче Step 1 или при явном запросе без ключа)
+  return await requestPollinationsIllustration({
+    prompt: params.pollinationsPrompt,
     width: params.pollinationsWidth,
     height: params.pollinationsHeight,
+    maxOutputWidth: params.maxOutputWidth,
     seed: params.seed,
+    fetchFn: params.options?.fetchFn,
+    nowFn: params.options?.nowFn,
+    timeoutMs: params.options?.timeoutMs,
   });
-  const proxyUrl = buildPollinationsProxyUrl({
-    prompt: params.prompt,
-    width: params.pollinationsWidth,
-    height: params.pollinationsHeight,
-    seed: params.seed,
-  });
-
-  const pollinationsOutcome = await fetchPollinationsDetailed({
-    directUrl: pollinationsUrl,
-    proxyUrl,
-    timeoutMs: params.deps?.pollinationsTimeoutMs ?? POLLINATIONS_TIMEOUT_MS,
-    maxWidth: params.einkMaxWidth,
-    fetchFn: params.deps?.fetchFn,
-  });
-
-  if (pollinationsOutcome.url) {
-    return {
-      url: pollinationsOutcome.url,
-      source: 'pollinations',
-      failureReason: null,
-      cooldownRemainingSeconds: 0,
-      userNotice: null,
-    };
-  }
-
-  // Шаг 3: Мгновенный офлайн-резерв с понятной причиной для пользователя
-  const failureReason = pollinationsOutcome.reason ?? 'pollinations_overloaded';
-  return {
-    url: null,
-    source: 'offline_fallback',
-    failureReason,
-    cooldownRemainingSeconds: 0,
-    userNotice: buildPollinationsFailureNotice(failureReason, 0),
-  };
 }
 
 /**
- * Обратно совместимая обёртка над `requestIllustrationWithCascadeDetailed`, возвращающая URL или `null`.
- */
-export async function requestIllustrationWithCascade(params: {
-  readonly prompt: string;
-  readonly aspectRatio: SupportedIllustrationAspectRatio;
-  readonly pollinationsWidth: number;
-  readonly pollinationsHeight: number;
-  readonly einkMaxWidth: number;
-  readonly seed: number;
-  readonly allowPollinationsWithoutKey?: boolean;
-  readonly allowAnonymousPollinations?: boolean;
-  readonly storage?: KeyValueStorage;
-  readonly deps?: IllustrationCascadeDeps;
-}): Promise<string | null> {
-  const result = await requestIllustrationWithCascadeDetailed(params);
-  return result.url;
-}
-
-/**
- * Генерирует книжную обложку (`768x1024`, сжимается до `420px` ч/б WebP 0.75)
- * с подробным статусом источника/причины отказа для UI.
- */
-export async function generateBookCoverIllustrationDetailed(
-  questPassport: QuestPassport,
-  options?: {
-    forceRefresh?: boolean;
-    allowPollinationsWithoutKey?: boolean;
-    allowAnonymousPollinations?: boolean;
-    storage?: KeyValueStorage;
-    deps?: IllustrationCascadeDeps;
-  },
-): Promise<IllustrationGenerationResult> {
-  const cacheKey = `${questPassport.id}::${questPassport.title}::${questPassport.premise}`;
-  if (!options?.forceRefresh && coverCache.has(cacheKey)) {
-    const cached = coverCache.get(cacheKey) ?? null;
-    if (cached) {
-      return {
-        url: cached,
-        source: 'cache',
-        failureReason: null,
-        cooldownRemainingSeconds: 0,
-        userNotice: null,
-      };
-    }
-  }
-
-  const prompt = buildBookCoverPrompt(questPassport);
-  const seed = options?.forceRefresh
-    ? Math.floor(Math.random() * 99_999_999) + 1
-    : computeDeterministicSeed(cacheKey);
-
-  const result = await requestIllustrationWithCascadeDetailed({
-    prompt,
-    aspectRatio: '3:4',
-    pollinationsWidth: POLLINATIONS_COVER_DIMENSIONS.width,
-    pollinationsHeight: POLLINATIONS_COVER_DIMENSIONS.height,
-    einkMaxWidth: EINK_COVER_MAX_WIDTH_PX,
-    seed,
-    allowPollinationsWithoutKey: options?.allowPollinationsWithoutKey,
-    allowAnonymousPollinations: options?.allowAnonymousPollinations,
-    storage: options?.storage,
-    deps: options?.deps,
-  });
-
-  if (result.url) {
-    setBoundedCacheEntry(coverCache, cacheKey, result.url);
-  }
-  return result;
-}
-
-/**
- * Генерирует книжную обложку (`768x1024`, сжимается до `420px` ч/б WebP 0.75)
- * через трёхступенчатый каскад: Gemini Image API -> Pollinations.ai (cooldown 46с) -> null (офлайн-обложка).
+ * Генерирует монохромную гравюрную обложку E-Ink для выбранной летописи (`QuestPassport`).
+ * Кэширует результат в памяти (лимит <= 12 записей).
+ * При отсутствии ключа или ошибке API безопасно возвращает `null`.
  */
 export async function generateBookCoverIllustration(
   questPassport: QuestPassport,
-  options?: {
-    forceRefresh?: boolean;
-    allowPollinationsWithoutKey?: boolean;
-    allowAnonymousPollinations?: boolean;
-    storage?: KeyValueStorage;
-    deps?: IllustrationCascadeDeps;
-  },
+  options?: IllustrationRequestOptions,
 ): Promise<string | null> {
-  const result = await generateBookCoverIllustrationDetailed(questPassport, options);
-  return result.url;
+  const cacheKey = `${questPassport.id}::${questPassport.title}::${questPassport.premise}`;
+  if (!options?.forceRefresh && coverCache.has(cacheKey)) {
+    return coverCache.get(cacheKey) ?? null;
+  }
+
+  const geminiPrompt = buildBookCoverPrompt(questPassport);
+  const pollinationsPrompt = buildCompactPollinationsCoverPrompt(questPassport);
+  const seed = computePromptSeed(
+    `${questPassport.title}::${questPassport.premise}`,
+    Boolean(options?.forceRefresh),
+  );
+
+  const dataUrl = await requestIllustrationWithCascade({
+    geminiPrompt,
+    geminiAspectRatio: '3:4',
+    pollinationsPrompt,
+    pollinationsWidth: POLLINATIONS_COVER_WIDTH,
+    pollinationsHeight: POLLINATIONS_COVER_HEIGHT,
+    maxOutputWidth: EINK_COVER_MAX_WIDTH_PX,
+    seed,
+    options,
+  });
+
+  if (dataUrl) {
+    setCacheEntryWithEinkLimit(coverCache, paragraphIllustrationCache, cacheKey, dataUrl);
+  }
+  return dataUrl;
 }
 
 /**
- * Генерирует ультраширокую панорамную чёрно-белую тушевую гравюру-заставку
- * (`1024x440`, сжимается до `600px` ч/б WebP 0.75)
- * через трёхступенчатый каскад: Gemini Image API -> Pollinations.ai (cooldown 46с) -> null (встроенная гравюра).
+ * Генерирует ультраширокую панорамную иллюстрацию-заставку для параграфа книги-игры
+ * (`aspectRatio: "21:9"` с безопасным fallback на `"16:9"`, а в Pollinations.ai — `1024x448`):
+ * высококонтрастная чёрно-белая тушевая гравюра без рамки на чисто-белом фоне для E-Ink.
+ * При отсутствии ключа или сбое обоих сервисов безопасно возвращает `null`.
  */
 export async function generateParagraphIllustration(
   paragraph: Pick<
@@ -1401,53 +1366,52 @@ export async function generateParagraphIllustration(
     'number' | 'title' | 'content' | 'illustrationPrompt' | 'isMajorEvent'
   >,
   questPassport?: QuestPassport,
-  options?: {
-    forceRefresh?: boolean;
-    allowPollinationsWithoutKey?: boolean;
-    allowAnonymousPollinations?: boolean;
-    storage?: KeyValueStorage;
-    deps?: IllustrationCascadeDeps;
-  },
+  options?: IllustrationRequestOptions,
 ): Promise<string | null> {
-  const cacheKey = `${questPassport?.id ?? 'quest'}::§${paragraph.number}::ink::${
-    paragraph.illustrationPrompt ?? ''
-  }`;
+  const cacheKey = `${questPassport?.id ?? 'quest'}::§${paragraph.number}::${
+    paragraph.isMajorEvent ? 'key' : 'ink'
+  }::${paragraph.illustrationPrompt ?? ''}`;
 
   if (!options?.forceRefresh && paragraphIllustrationCache.has(cacheKey)) {
     return paragraphIllustrationCache.get(cacheKey) ?? null;
   }
 
-  const prompt = buildParagraphIllustrationPrompt(paragraph, questPassport);
-  const seed = options?.forceRefresh
-    ? Math.floor(Math.random() * 99_999_999) + 1
-    : computeDeterministicSeed(cacheKey);
+  const geminiPrompt = buildParagraphIllustrationPrompt(paragraph, questPassport);
+  const pollinationsPrompt = buildCompactPollinationsParagraphPrompt(
+    paragraph,
+    questPassport,
+  );
+  const seed = computePromptSeed(
+    `${questPassport?.title ?? ''}::${paragraph.number}::${paragraph.illustrationPrompt ?? ''}`,
+    Boolean(options?.forceRefresh),
+  );
 
   const dataUrl = await requestIllustrationWithCascade({
-    prompt,
-    aspectRatio: '21:9',
-    pollinationsWidth: POLLINATIONS_ENGRAVING_DIMENSIONS.width,
-    pollinationsHeight: POLLINATIONS_ENGRAVING_DIMENSIONS.height,
-    einkMaxWidth: EINK_ENGRAVING_MAX_WIDTH_PX,
+    geminiPrompt,
+    geminiAspectRatio: '21:9',
+    pollinationsPrompt,
+    pollinationsWidth: POLLINATIONS_ENGRAVING_WIDTH,
+    pollinationsHeight: POLLINATIONS_ENGRAVING_HEIGHT,
+    maxOutputWidth: EINK_ENGRAVING_MAX_WIDTH_PX,
     seed,
-    allowPollinationsWithoutKey: options?.allowPollinationsWithoutKey,
-    allowAnonymousPollinations: options?.allowAnonymousPollinations,
-    storage: options?.storage,
-    deps: options?.deps,
+    options,
   });
 
   if (dataUrl) {
-    setBoundedCacheEntry(paragraphIllustrationCache, cacheKey, dataUrl);
+    setCacheEntryWithEinkLimit(
+      paragraphIllustrationCache,
+      coverCache,
+      cacheKey,
+      dataUrl,
+    );
   }
   return dataUrl;
 }
 
 /**
- * Очищает in-memory кэш сгенерированных иллюстраций, рабочую модель и флаг прокси / cooldown Pollinations.ai.
+ * Очищает in-memory кэш сгенерированных иллюстраций.
  */
 export function clearIllustrationCache(): void {
   coverCache.clear();
   paragraphIllustrationCache.clear();
-  cachedWorkingImageModel = null;
-  lastPollinationsRequestTime = 0;
-  serverPollinationsProxyUnavailable = false;
 }

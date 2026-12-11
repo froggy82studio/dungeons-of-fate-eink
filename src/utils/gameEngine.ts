@@ -4,23 +4,37 @@
  */
 
 import type {
+  AdventureMetrics,
   BattleScrollDefinition,
   BookmarkSlot,
   BookmarkSlotIndex,
   BuiltinParagraphEngraving,
   CheckResult,
+  ChronicleMemory,
   CombatResolutionOutcome,
   CombatRoundOutcome,
   CombatRoundResult,
   CombatState,
   CombatStatus,
+  EndingCause,
+  EndingSummary,
+  EndingType,
   Enemy,
+  EnemyTrait,
+  EquipmentBonuses,
   GameState,
+  HeroEndingTitleResult,
+  HeroEquipmentSlots,
+  HeroOriginDefinition,
+  HeroOriginId,
   HeroStats,
   InitialHeroRollDetails,
   InventoryItem,
+  InventoryItemModifiers,
   KeyValueStorage,
   NarrativeMode,
+  OfflineBookDefinition,
+  OutcomeEngravingKind,
   ParagraphChoice,
   ParagraphEffects,
   QuestPassport,
@@ -41,6 +55,15 @@ export const LUCK_BOOSTED_COMBAT_DAMAGE = 4;
 export const LUCK_WEAKENED_COMBAT_DAMAGE = 1;
 export const LUCK_MITIGATED_ENEMY_DAMAGE = 1;
 export const LUCK_PENALTY_ENEMY_DAMAGE = 3;
+export const FLEE_COMBAT_STAMINA_PENALTY = 2;
+
+export const MAX_WORLD_ANCHORS = 6;
+export const MAX_CHRONICLE_KEY_FACTS = 16;
+export const MAX_CLUES = 12;
+
+export const MAX_EQUIPMENT_ATTACK_BONUS = 2;
+export const MAX_EQUIPMENT_ARMOR_BONUS = 1;
+export const MAX_EQUIPMENT_LUCK_THRESHOLD_BONUS = 2;
 
 export const MAX_HERO_INITIAL_SKILL = 14;
 export const MAX_HERO_INITIAL_STAMINA = 28;
@@ -58,6 +81,97 @@ export const STARTER_INVENTORY: readonly InventoryItem[] = [
   { id: 'starter-flask', name: 'Фляга', description: 'Походная фляга с ключевой водой' },
 ];
 
+export const HERO_ORIGINS: Readonly<Record<HeroOriginId, HeroOriginDefinition>> = {
+  duelist: {
+    id: 'duelist',
+    title: 'Фехтовальщик',
+    shortLabel: 'Фехтовальщик',
+    description: 'Закалённый клинок пограничных поединков и старых турниров.',
+    bonusSummary: '+1 к силе удара в 1-м раунде каждого боя',
+    extraProvisions: 0,
+    skillCheckBonus: 0,
+    firstRoundAttackBonus: 1,
+    hasRerollAbility: false,
+    startsWithRandomScroll: false,
+  },
+  pathfinder: {
+    id: 'pathfinder',
+    title: 'Следопыт',
+    shortLabel: 'Следопыт',
+    description: 'Знаток глухих трактов, переправ и потайных троп.',
+    bonusSummary: '+1 порция провизии на старте и +1 к проверкам Мастерства',
+    extraProvisions: 1,
+    skillCheckBonus: 1,
+    firstRoundAttackBonus: 0,
+    hasRerollAbility: false,
+    startsWithRandomScroll: false,
+  },
+  lucky_rogue: {
+    id: 'lucky_rogue',
+    title: 'Счастливчик',
+    shortLabel: 'Счастливчик',
+    description: 'Авантюрист, привыкший выходить сухим из самых безнадёжных засад.',
+    bonusSummary: '1 раз за книгу: бесплатный переброс неудачной проверки или раунда',
+    extraProvisions: 0,
+    skillCheckBonus: 0,
+    firstRoundAttackBonus: 0,
+    hasRerollAbility: true,
+    startsWithRandomScroll: false,
+  },
+  mage_apprentice: {
+    id: 'mage_apprentice',
+    title: 'Ученик мага',
+    shortLabel: 'Ученик мага',
+    description: 'Бывший послушник ордена, сохранивший тайный боевой пергамент.',
+    bonusSummary: 'Начинает поход с одним случайным боевым свитком в рюкзаке',
+    extraProvisions: 0,
+    skillCheckBonus: 0,
+    firstRoundAttackBonus: 0,
+    hasRerollAbility: false,
+    startsWithRandomScroll: true,
+  },
+};
+
+export const HERO_ORIGIN_LIST: readonly HeroOriginDefinition[] = [
+  HERO_ORIGINS.duelist,
+  HERO_ORIGINS.pathfinder,
+  HERO_ORIGINS.lucky_rogue,
+  HERO_ORIGINS.mage_apprentice,
+];
+
+export const ENEMY_TRAIT_INFO: Readonly<
+  Record<EnemyTrait, { readonly label: string; readonly description: string }>
+> = {
+  armored: {
+    label: 'Крепкая броня',
+    description: 'Обычный удар героя наносит 1 урон вместо 2 (удачный выпад и свитки бьют в полную силу).',
+  },
+  heavy_strike: {
+    label: 'Тяжёлый удар',
+    description: 'При победе в раунде противник наносит 3 урона Выносливости вместо 2.',
+  },
+  regenerating: {
+    label: 'Регенерация',
+    description: 'Восстанавливает +1 Выносливости каждый 2-й раунд, если остаётся в живых.',
+  },
+  fire_vulnerable: {
+    label: 'Уязвимость к огню',
+    description: 'Атакующие боевые свитки наносят этому врагу +2 дополнительного урона.',
+  },
+  ambusher: {
+    label: 'Засада',
+    description: 'В 1-м раунде боя противник получает +1 к силе удара за счёт внезапного выпада.',
+  },
+  cowardly: {
+    label: 'Трусливый',
+    description: 'Бросает оружие и спасается бегством, когда Выносливость падает до 2 или ниже.',
+  },
+  frenzied: {
+    label: 'Яростный',
+    description: 'При Выносливости ≤ 3 получает +1 к силе удара, но теряет защиту (+1 к урону героя).',
+  },
+};
+
 export const STORY_ACTS: Readonly<Record<StoryActId, StoryActInfo>> = {
   1: {
     id: 1,
@@ -67,7 +181,7 @@ export const STORY_ACTS: Readonly<Record<StoryActId, StoryActInfo>> = {
     narrativeGoal:
       'Погружение в атмосферу мира, знакомство с окружением, первые мирные встречи и мелкие находки без смертельных боссов.',
     enemyScalingHint:
-      'Редкие рядовые противники (Мастерство врага: 6–7, Выносливость: 5–8). Победа в квесте строго запрещена.',
+      'Редкие рядовые противники (Мастерство: 6–7, Выносливость: 5–7; без брони и регенерации). Победа в квесте строго запрещена.',
     isColorPlateTransition: false,
   },
   2: {
@@ -78,7 +192,7 @@ export const STORY_ACTS: Readonly<Record<StoryActId, StoryActInfo>> = {
     narrativeGoal:
       'Уточнение главной цели похода, первая серьёзная преграда, получение ключевой зацепки или первого боевого магического свитка.',
     enemyScalingHint:
-      'Стражи и засады средней опасности (Мастерство врага: 7–8, Выносливость: 7–10). Победа в квесте строго запрещена.',
+      'Стражи и засады (рядовые: Мастерство 7–8, Выносливость 6–8; элита: Мастерство 8, Выносливость 8–9). Победа в квесте строго запрещена.',
     isColorPlateTransition: false,
   },
   3: {
@@ -87,9 +201,9 @@ export const STORY_ACTS: Readonly<Record<StoryActId, StoryActInfo>> = {
     title: 'Развитие действия',
     rangeLabel: 'параграфы 16–52',
     narrativeGoal:
-      'Основное путешествие вглубь мира, развилки, ловушки, торговцы, поиск 2–3 ключевых артефактов/ключей и боевых свитков, редкие возможности повысить начальные характеристики героя (+1..+2).',
+      'Основное путешествие вглубь мира, развилки, ловушки, торговцы, поиск ключевых улик/артефактов и боевых свитков, редкие возможности повысить начальные характеристики героя (+1..+2).',
     enemyScalingHint:
-      'Опасные противники и мини-боссы пропорционально росту героя (Мастерство врага: 8–10, Выносливость: 8–14). Победа в квесте строго запрещена.',
+      'Рядовые: Мастерство 8, Выносливость 7–9; элита/мини-боссы: Мастерство 9, Выносливость 9–11 (с возможностью отступления или уязвимостью). Победа в квесте строго запрещена.',
     isColorPlateTransition: false,
   },
   4: {
@@ -98,9 +212,9 @@ export const STORY_ACTS: Readonly<Record<StoryActId, StoryActInfo>> = {
     title: 'Кульминация',
     rangeLabel: 'параграфы 53–65',
     narrativeGoal:
-      'Проникновение в цитадель/святилище финала и решающее столкновение с главным антагонистом или стражем финала (требующее собранных зацепок, боевых свитков и высоких характеристик).',
+      'Проникновение в цитадель/святилище финала и решающее столкновение с главным антагонистом или стражем финала (требующее собранных улик, боевых свитков и экипировки).',
     enemyScalingHint:
-      'Элитные стражи и главный босс финала (Мастерство врага: 10–12, Выносливость: 12–18). Завершение квеста победой разрешено только после 55-го пройденного параграфа при разгроме главного врага или достижении главной цели.',
+      'Элитные стражи (Мастерство 9–10, Выносливость 9–11) и финальный босс (Мастерство 10–11, Выносливость 11–14, обязательно с weaknessClue). Завершение квеста победой разрешено только после 55-го пройденного параграфа.',
     isColorPlateTransition: true,
   },
   5: {
@@ -111,7 +225,7 @@ export const STORY_ACTS: Readonly<Record<StoryActId, StoryActInfo>> = {
     narrativeGoal:
       'Эпилог и победный финал с подведением итогов пути при выполнении главной цели похода.',
     enemyScalingHint:
-      'Финальное испытание или триумфальный эпилог (при выполнении главной цели установи isVictory: true).',
+      'Финальное испытание (Мастерство ≤ 11, Выносливость ≤ 14 с weaknessClue) или триумфальный эпилог (при выполнении главной цели установи isVictory: true).',
     isColorPlateTransition: true,
   },
 };
@@ -372,22 +486,6 @@ export const DEFAULT_QUEST_PRESETS: readonly QuestPassport[] = [
     coverPrompt:
       'A lone medieval warrior in leather armor holding a torch and steel sword before the towering iron gates of a grim black granite fortress on a stormy crag, gargoyles and flickering braziers.',
   },
-  {
-    id: 'forgotten-sorcerer',
-    title: 'Лабиринт Забытого Чародея',
-    premise:
-      'Под руинами старого монастыря раскинулся подземный лабиринт чародея Малгрима, полный механических ловушек, каменных стражей и забытых гримуаров.',
-    coverPrompt:
-      'An adventurer entering a subterranean arcane labyrinth beneath monastery ruins, glowing runic stone golems, brass clockwork pendulum traps, and ancient spellbooks on a stone lectern.',
-  },
-  {
-    id: 'swamp-curse',
-    title: 'Проклятие Болотного Тракта',
-    premise:
-      'Торговый тракт через Гиблые Топи окутан ядовитым туманом, а караваны исчезают без следа. Староста пограничной заставы нанял вас найти источник проклятия.',
-    coverPrompt:
-      'A misty cursed swamp road at dusk with an abandoned merchant wagon, twisted dead willow trees, eerie green marsh lanterns, and a cloaked swordsman facing a lurking bog monster.',
-  },
 ];
 
 /**
@@ -526,40 +624,59 @@ export const RANDOM_THEME_COMPLICATIONS: readonly string[] = [
   'до наступления рассвета третьей ночи зимнего солнцестояния',
 ];
 
-export const RANDOM_THEME_LOCATIONS_EN: readonly string[] = [
-  'inside flooded gothic catacombs beneath a raven castle',
-  'amidst a graveyard of flying galleons near a stormy reef',
-  'in the shattered mirror halls of a burned noble manor',
-  'under the clockwork domes of a cliffside mechanical observatory',
-  'in deep subterranean mine shafts of an iron fortress',
-  'along misty marshland causeways with dead gnarled willows',
-  'in crystal caverns beneath the roots of an ancient world-tree',
-  'on the deck of an airborne steam fortress shaped like a gargoyle',
-  'inside a labyrinth of giant clockwork gears beneath an old capital',
-  'among basalt spires of a desert oasis of a brass serpent',
-  'in ruined abbey crypts on a dark tidal island',
-  'beneath the frozen star-forge dome of the ancients',
+/**
+ * Компактные англоязычные визуальные дескрипторы для 3 колод (Задача T172),
+ * исключающие дублирование словарей между генератором сюжетов и генератором обложек.
+ */
+export const RANDOM_THEME_LOCATION_VISUALS: readonly string[] = [
+  'flooded stone catacombs under gothic Raven Castle',
+  'wrecked flying airship galleons above jagged Storm Reef',
+  'charred gothic manor halls with cracked ornate mirrors',
+  'brass clockwork observatory dome atop windswept ridge',
+  'deep iron mine tunnels with glowing forge smoke',
+  'misty haunted swamp causeway with dead willows',
+  'luminous crystal cavern beneath giant world-tree roots',
+  'drifting steam-powered sky bastion fortress with gargoyles',
+  'giant clockwork gearwork labyrinth beneath a citadel',
+  'basalt desert spires over a sunken oasis of brass serpents',
+  'ruined seaside abbey crypts battered by dark waves',
+  'ice-bound star-forge dome glowing with celestial fire',
 ];
 
-export const RANDOM_THEME_MISSIONS_EN: readonly string[] = [
-  'a hooded adventurer searching with a lantern for lost astronomers',
-  'a lone warrior reaching for a fractured royal scepter',
-  'breaking a cursed arcane seal on an ancient wizard altar',
-  'rescuing a chained chronicler and a locked iron grimoire',
-  'confronting an awakening ancient iron colossus',
-  'intercepting a black alchemical ark carried by shadowy figures',
-  'extinguishing a crimson beacon of a spectral legion',
-  'uncovering an ashen moon cult ritual in hooded cloaks',
-  'claiming the glowing core of a fallen star inside an arcane reactor',
-  'dueling an armored skeleton guardian before a bone throne',
-  'sealing a shadowy rift between stone pillars',
-  'activating a towering ancient bronze chronometer',
+export const RANDOM_THEME_MISSION_VISUALS: readonly string[] = [
+  'armored seeker finding lost expedition banners',
+  'gleaming royal scepter upon a stone altar',
+  'arcane sorcerer sigil glowing amidst runes',
+  'iron-bound spellbook grimoire glowing with runes',
+  'towering ancient iron colossus awakening in torchlight',
+  'alchemist reliquary chest steaming with arcane vials',
+  'crimson lighthouse beam cutting through spectral warriors',
+  'ashen moon eclipse over hooded cultists in stone circle',
+  'radiant fallen star heart in an ethereal reactor',
+  'skeletal armored guardian before a bone throne',
+  'crackling shadow abyssal rift tearing open dark stone',
+  'golden astral chronometer inside a forgotten citadel',
+];
+
+export const RANDOM_THEME_COMPLICATION_VISUALS: readonly string[] = [
+  'midnight belltower under storm moon',
+  'crimson blood eclipse above stone portal',
+  'shadowy hounds and hooded inquisitor in fog',
+  'creeping poisonous swamp mist over dark stones',
+  'cloaked mercenaries patrolling torchlit crossroads',
+  'hero holding a flickering brass arcane lantern',
+  'hulking cave trolls in subterranean shadows',
+  'crumbling glowing runic seals on pillars',
+  'cursed glowing relics whispering in darkness',
+  'rushing dark floodwaters rising through stone arches',
+  'awakening bronze clockwork automatons in shadows',
+  'wintry solstice dawn light over ancient ruins',
 ];
 
 export interface GeneratedQuestTheme {
   readonly title: string;
   readonly theme: string;
-  readonly coverPromptEn: string;
+  readonly coverPrompt: string;
 }
 
 function pickDeckIndex(deckLength: number, rng: RandomGenerator): number {
@@ -952,11 +1069,16 @@ export function generateRandomQuestTheme(
   }
 
   const title = buildCombinatorialBookTitle(mIdx, lIdx, cIdx);
-  const coverPromptEn = `${RANDOM_THEME_MISSIONS_EN[mIdx]} ${RANDOM_THEME_LOCATIONS_EN[lIdx]}`;
+  const coverPrompt = [
+    RANDOM_THEME_LOCATION_VISUALS[lIdx],
+    RANDOM_THEME_MISSION_VISUALS[mIdx],
+    RANDOM_THEME_COMPLICATION_VISUALS[cIdx],
+  ].join(', ');
+
   return {
     title,
     theme,
-    coverPromptEn,
+    coverPrompt,
   };
 }
 
@@ -1015,16 +1137,435 @@ export function decomposeModifierToFixedDice(modifier: number): readonly number[
   return fixedFaces;
 }
 
+export function createEmptyChronicleMemory(): ChronicleMemory {
+  return {
+    worldAnchors: [],
+    keyFacts: [],
+  };
+}
+
+export function createEmptyAdventureMetrics(): AdventureMetrics {
+  return {
+    enemiesDefeated: 0,
+    checksPassed: 0,
+    scrollsUsed: 0,
+    fleesCount: 0,
+  };
+}
+
+function normalizePhraseText(text: string): string {
+  return text.trim().replace(/\s+/g, ' ');
+}
+
+function normalizePhraseKey(text: string): string {
+  return normalizePhraseText(text).toLowerCase().replace(/ё/g, 'е');
+}
+
+function mergeUniqueStrings(
+  existing: readonly string[],
+  added: readonly string[] | undefined,
+  maxItems: number,
+  removed?: readonly string[],
+  evictFirst?: readonly string[],
+): readonly string[] {
+  const removedKeys = new Set(
+    (removed ?? []).map((item) => normalizePhraseKey(item)).filter(Boolean),
+  );
+  const evictFirstKeys = new Set(
+    (evictFirst ?? []).map((item) => normalizePhraseKey(item)).filter(Boolean),
+  );
+
+  const result: string[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const raw of existing) {
+    const clean = normalizePhraseText(raw);
+    if (!clean) continue;
+    const key = normalizePhraseKey(clean);
+    if (removedKeys.has(key) || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    result.push(clean);
+  }
+
+  for (const raw of added ?? []) {
+    const clean = normalizePhraseText(raw);
+    if (!clean) continue;
+    const key = normalizePhraseKey(clean);
+    if (removedKeys.has(key) || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    result.push(clean);
+  }
+
+  while (result.length > maxItems) {
+    const evictIdx =
+      evictFirstKeys.size > 0
+        ? result.findIndex((item) => evictFirstKeys.has(normalizePhraseKey(item)))
+        : -1;
+    if (evictIdx !== -1) {
+      result.splice(evictIdx, 1);
+    } else {
+      result.shift();
+    }
+  }
+  return result;
+}
+
 /**
- * Генерация стартовых характеристик героя по канону классических книг-игр:
+ * Помечает улику/кодовое слово как уже применённую (в `clue_required` или против уязвимости босса),
+ * чтобы при заполнении 12/12 слотов старые отработанные зацепки вытеснялись раньше неиспользованных.
+ */
+export function recordUsedClue(
+  usedClues: readonly string[] | undefined,
+  clue: string | undefined,
+): readonly string[] {
+  const clean = clue ? normalizePhraseText(clue) : '';
+  if (!clean) {
+    return usedClues ?? [];
+  }
+  return mergeUniqueStrings(usedClues ?? [], [clean], MAX_CLUES * 4);
+}
+
+/**
+ * Детерминированно обновляет «Память летописи» (сквозные якоря мира и ключевые факты)
+ * и список открытых улик/кодовых слов с дедупликацией и соблюдением лимитов (Задача T078).
+ * При переполнении 12 слотов улик первыми вытесняются уже использованные улики (`usedClues`).
+ */
+export function applyChronicleUpdates(
+  state: Pick<GameState, 'chronicleMemory' | 'clues' | 'usedClues'>,
+  updates?: Pick<
+    ParagraphEffects,
+    'worldAnchorsAdded' | 'chronicleFactsAdded' | 'cluesAdded' | 'cluesRemoved'
+  >,
+): {
+  readonly chronicleMemory: ChronicleMemory;
+  readonly clues: readonly string[];
+} {
+  const prevMemory = state.chronicleMemory ?? createEmptyChronicleMemory();
+  const prevClues = state.clues ?? [];
+
+  if (!updates) {
+    return {
+      chronicleMemory: prevMemory,
+      clues: prevClues,
+    };
+  }
+
+  // Сквозные якоря мира сохраняют первые фундаментальные опоры книги без вытеснения новыми
+  const mergedAnchors = mergeUniqueStrings(
+    prevMemory.worldAnchors,
+    updates.worldAnchorsAdded,
+    MAX_WORLD_ANCHORS + 16,
+  ).slice(0, MAX_WORLD_ANCHORS);
+
+  const mergedKeyFacts = mergeUniqueStrings(
+    prevMemory.keyFacts,
+    updates.chronicleFactsAdded,
+    MAX_CHRONICLE_KEY_FACTS,
+  );
+
+  const mergedClues = mergeUniqueStrings(
+    prevClues,
+    updates.cluesAdded,
+    MAX_CLUES,
+    updates.cluesRemoved,
+    state.usedClues,
+  );
+
+  return {
+    chronicleMemory: {
+      worldAnchors: mergedAnchors,
+      keyFacts: mergedKeyFacts,
+    },
+    clues: mergedClues,
+  };
+}
+
+/**
+ * Подсчитывает количество уникальных сквозных якорей мира в офлайн-книге.
+ */
+export function countBookUniqueWorldAnchors(
+  book: Pick<OfflineBookDefinition, 'paragraphsMap'> | null | undefined,
+): number {
+  if (!book) return 0;
+  const seen = new Set<string>();
+  for (const paragraph of Object.values(book.paragraphsMap)) {
+    for (const rawAnchor of paragraph.effects?.worldAnchorsAdded ?? []) {
+      const key = normalizePhraseKey(rawAnchor);
+      if (key) {
+        seen.add(key);
+      }
+    }
+  }
+  return seen.size;
+}
+
+/**
+ * Обрезает превью параграфа для «Путевого дневника» по границе целого слова
+ * с очисткой висячей пунктуации и добавлением многоточия.
+ */
+export function formatDiarySummary(
+  rawText: string,
+  maxLength = 128,
+): string {
+  const normalized = rawText.replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  if (normalized.length <= maxLength) {
+    return normalized;
+  }
+
+  const slice = normalized.slice(0, maxLength);
+  const lastSpace = slice.lastIndexOf(' ');
+  const cutIndex = lastSpace >= Math.floor(maxLength * 0.45) ? lastSpace : maxLength;
+  const trimmed = slice
+    .slice(0, cutIndex)
+    .replace(/[\s,;:\-—–]+$/u, '')
+    .trim();
+
+  if (!trimmed) {
+    return `${normalized.slice(0, maxLength).trim()}…`;
+  }
+  if (/[.!?…]$/u.test(trimmed)) {
+    return trimmed;
+  }
+  return `${trimmed}…`;
+}
+
+/**
+ * Подчищает ранее сохранённые превью «Путевого дневника», если они были обрезаны посередине слова.
+ */
+export function normalizeDiarySummaryForDisplay(summary: string): string {
+  const normalized = summary.replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  if (/[.!?…]$/u.test(normalized)) {
+    return normalized;
+  }
+  if (normalized.length >= 110) {
+    const lastSpace = normalized.lastIndexOf(' ');
+    const cleanHead =
+      lastSpace >= 60
+        ? normalized.slice(0, lastSpace).replace(/[\s,;:\-—–]+$/u, '').trim()
+        : normalized.replace(/[\s,;:\-—–]+$/u, '').trim();
+    return cleanHead ? `${cleanHead}…` : normalized;
+  }
+  return normalized;
+}
+
+export type EquipmentSlotCategory =
+  | 'weapon'
+  | 'armor'
+  | 'shield'
+  | 'backpack'
+  | 'flask'
+  | null;
+
+export function createDefaultEquippedGear(): HeroEquipmentSlots {
+  return {
+    weapon: 'Меч',
+    armor: 'Кожаный доспех',
+    shield: null,
+    hasBackpack: true,
+    hasFlask: true,
+  };
+}
+
+/**
+ * Распознаёт пассивные боевые и защитные модификаторы именного снаряжения по названию (Задача T079).
+ * Обычные стартовые предметы («Меч», «Кожаный доспех») бонусов не дают.
+ */
+export function inferItemModifiers(itemName: string): InventoryItemModifiers | undefined {
+  const norm = normalizeItemName(itemName);
+  if (!norm || norm === 'меч' || norm === 'кожаный доспех' || norm === 'рюкзак' || norm === 'фляга') {
+    return undefined;
+  }
+  if (norm.includes('свиток')) {
+    return undefined;
+  }
+
+  let attackBonus = 0;
+  let armorBonus = 0;
+  let luckThresholdBonus = 0;
+
+  if (
+    norm.includes('рунный клинок') ||
+    norm.includes('клинок') ||
+    norm.includes('огненный меч') ||
+    norm.includes('меч света') ||
+    norm.includes('зачарованный меч') ||
+    norm.includes('серебряный палаш') ||
+    norm.includes('волшебный посох') ||
+    norm.includes('боевой топор')
+  ) {
+    attackBonus = 1;
+  }
+
+  if (
+    norm.includes('щит предков') ||
+    norm.includes('стальной щит') ||
+    norm.includes('рунный щит') ||
+    norm.includes('кольчуг') ||
+    norm.includes('латн') ||
+    norm.includes('мифрилов') ||
+    norm.includes('панцир')
+  ) {
+    armorBonus = 1;
+  }
+
+  if (
+    norm.includes('амулет удачи') ||
+    norm.includes('талисман удачи') ||
+    norm.includes('кольцо фортуны') ||
+    norm.includes('благословенный медальон') ||
+    norm.includes('четырехлист') ||
+    norm.includes('клевер') ||
+    norm.includes('перо феникса')
+  ) {
+    luckThresholdBonus = 1;
+  }
+
+  if (attackBonus === 0 && armorBonus === 0 && luckThresholdBonus === 0) {
+    return undefined;
+  }
+
+  return {
+    ...(attackBonus > 0 ? { attackBonus } : {}),
+    ...(armorBonus > 0 ? { armorBonus } : {}),
+    ...(luckThresholdBonus > 0 ? { luckThresholdBonus } : {}),
+  };
+}
+
+function isStarterWeaponName(normalized: string): boolean {
+  return (
+    normalized === 'меч' ||
+    normalized === 'оружие' ||
+    normalized === 'стальной меч' ||
+    normalized === 'обычный меч'
+  );
+}
+
+function isStarterArmorName(normalized: string): boolean {
+  return (
+    normalized === 'кожаный доспех' ||
+    normalized === 'доспех' ||
+    normalized === 'броня'
+  );
+}
+
+/**
+ * Классифицирует предмет по слотам походной выкладки героя (Спецификация 011, T123):
+ * оружие, доспех, щит, рюкзак, фляга или null (функциональный предмет/свиток/амулет для списка находок).
+ */
+export function classifyEquipmentSlotItem(itemName: string): EquipmentSlotCategory {
+  const norm = normalizeItemName(itemName);
+  if (!norm) return null;
+  if (norm.includes('свиток')) return null;
+
+  if (isStarterWeaponName(norm)) return 'weapon';
+  if (isStarterArmorName(norm)) return 'armor';
+  if (norm === 'рюкзак' || norm === 'походный рюкзак') return 'backpack';
+  if (norm === 'фляга' || norm === 'фляга с водой') return 'flask';
+
+  if (
+    norm.includes('щит предков') ||
+    norm.includes('стальной щит') ||
+    norm.includes('рунный щит') ||
+    norm === 'щит' ||
+    /(^|[\s«"(])щит($|[\s»"),.])/i.test(norm)
+  ) {
+    return 'shield';
+  }
+
+  if (
+    norm.includes('кольчуг') ||
+    norm.includes('латн') ||
+    norm.includes('мифрилов') ||
+    norm.includes('панцир')
+  ) {
+    return 'armor';
+  }
+
+  const mods = inferItemModifiers(itemName);
+  if ((mods?.attackBonus ?? 0) > 0) {
+    return 'weapon';
+  }
+
+  return null;
+}
+
+/**
+ * Суммирует активные пассивные бонусы снаряжения (как из рюкзака, так и из слотов экипировки)
+ * с жёсткими капами баланса 2d6 (Задачи T079, T123).
+ */
+export function computeEquipmentBonuses(
+  inventory: readonly InventoryItem[] = [],
+  equippedGear?: HeroEquipmentSlots,
+): EquipmentBonuses {
+  let attackBonus = 0;
+  let armorBonus = 0;
+  let luckThresholdBonus = 0;
+  const countedNames = new Set<string>();
+
+  for (const item of inventory) {
+    const norm = normalizeItemName(item.name);
+    if (norm) {
+      countedNames.add(norm);
+    }
+    const mods = item.modifiers ?? inferItemModifiers(item.name);
+    if (!mods) continue;
+    attackBonus += Math.max(0, Math.round(mods.attackBonus ?? 0));
+    armorBonus += Math.max(0, Math.round(mods.armorBonus ?? 0));
+    luckThresholdBonus += Math.max(0, Math.round(mods.luckThresholdBonus ?? 0));
+  }
+
+  if (equippedGear) {
+    const gearNames = [equippedGear.weapon, equippedGear.armor, equippedGear.shield];
+    for (const gearName of gearNames) {
+      if (!gearName) continue;
+      const norm = normalizeItemName(gearName);
+      if (!norm || countedNames.has(norm)) continue;
+      countedNames.add(norm);
+      const mods = inferItemModifiers(gearName);
+      if (!mods) continue;
+      attackBonus += Math.max(0, Math.round(mods.attackBonus ?? 0));
+      armorBonus += Math.max(0, Math.round(mods.armorBonus ?? 0));
+      luckThresholdBonus += Math.max(0, Math.round(mods.luckThresholdBonus ?? 0));
+    }
+  }
+
+  return {
+    attackBonus: clamp(attackBonus, 0, MAX_EQUIPMENT_ATTACK_BONUS),
+    armorBonus: clamp(armorBonus, 0, MAX_EQUIPMENT_ARMOR_BONUS),
+    luckThresholdBonus: clamp(luckThresholdBonus, 0, MAX_EQUIPMENT_LUCK_THRESHOLD_BONUS),
+  };
+}
+
+/**
+ * Случайно выбирает одно из 4 стартовых происхождений героя при броске костей судьбы.
+ */
+export function pickRandomHeroOrigin(
+  rng: RandomGenerator = Math.random,
+): HeroOriginId {
+  if (HERO_ORIGIN_LIST.length === 0) {
+    return 'duelist';
+  }
+  const index = pickDeckIndex(HERO_ORIGIN_LIST.length, rng);
+  return HERO_ORIGIN_LIST[index]?.id ?? 'duelist';
+}
+
+/**
+ * Генерация стартовых характеристик героя по канону классических книг-игр с учётом происхождения (Задачи T079, T123):
  * - Мастерство = 1d6 + 6 (7..12)
  * - Выносливость = 2d6 + 12 (14..24)
  * - Удача = 1d6 + 6 (7..12)
- * + стартовое снаряжение (меч, кожаный доспех, рюкзак, фляга), 3 провизии и 10 золота.
+ * + базовая экипировка в equippedGear, чистый стартовый рюкзак (или 1 боевой свиток для Ученика мага),
+ *   3 провизии (+1 для Следопыта) и 10 золота.
  */
 export function rollInitialHeroStats(
   rng: RandomGenerator = Math.random,
+  origin: HeroOriginId = 'duelist',
 ): InitialHeroRollDetails {
+  const safeOrigin: HeroOriginId = origin in HERO_ORIGINS ? origin : 'duelist';
+  const originDef = HERO_ORIGINS[safeOrigin];
+
   const skillDie = rollDie(rng);
   const staminaRoll = roll2d6(rng);
   const luckDie = rollDie(rng);
@@ -1033,17 +1574,33 @@ export function rollInitialHeroStats(
   const staminaValue = staminaRoll.total + 12;
   const luckValue = luckDie + 6;
 
+  const equippedGear = createDefaultEquippedGear();
+  const inventory: InventoryItem[] = [];
+
+  if (originDef.startsWithRandomScroll && BATTLE_SCROLL_CATALOG.length > 0) {
+    const scrollIdx = pickDeckIndex(BATTLE_SCROLL_CATALOG.length, rng);
+    const chosenScroll = BATTLE_SCROLL_CATALOG[scrollIdx] ?? BATTLE_SCROLL_CATALOG[0];
+    inventory.push({
+      id: `starter-${chosenScroll.id}`,
+      name: chosenScroll.name,
+      description: chosenScroll.effectSummary,
+      isQuestItem: false,
+    });
+  }
+
   const hero: HeroStats = {
     skill: { current: skillValue, max: skillValue },
     stamina: { current: staminaValue, max: staminaValue },
     luck: { current: luckValue, max: luckValue },
     gold: STARTER_GOLD,
-    provisions: STARTER_PROVISIONS,
+    provisions: STARTER_PROVISIONS + originDef.extraProvisions,
   };
 
   return {
     hero,
-    inventory: STARTER_INVENTORY.map((item) => ({ ...item })),
+    inventory,
+    equippedGear,
+    origin: safeOrigin,
     rolls: {
       skillDie,
       staminaDice: staminaRoll.dice,
@@ -1081,6 +1638,7 @@ export function rollNextIllustrationInterval(
 export function evaluateParagraphIllustrationSchedule(params: {
   readonly paragraphNumber: number;
   readonly isFirstParagraph?: boolean;
+  readonly isEnding?: EndingType | boolean;
   readonly currentStepsRemaining?: number;
   readonly previousAct?: StoryActId;
   readonly nextAct?: StoryActId;
@@ -1115,7 +1673,23 @@ export function evaluateParagraphIllustrationSchedule(params: {
       ? resolveStoryAct(params.nextVisitedCount).id
       : undefined);
 
-  if (prevAct !== undefined && targetAct !== undefined && targetAct > prevAct) {
+  const hasActTransition =
+    prevAct !== undefined && targetAct !== undefined && targetAct > prevAct;
+
+  if (
+    params.isEnding === 'victory' ||
+    params.isEnding === 'defeat' ||
+    params.isEnding === true
+  ) {
+    return {
+      shouldGenerate: true,
+      nextStepsRemaining: rollNextIllustrationInterval(rng),
+      actTransition: hasActTransition && targetAct ? targetAct : null,
+      forceMajorEvent: Boolean(hasActTransition && targetAct && targetAct >= 4),
+    };
+  }
+
+  if (hasActTransition && targetAct) {
     return {
       shouldGenerate: true,
       nextStepsRemaining: rollNextIllustrationInterval(rng),
@@ -1249,12 +1823,168 @@ export const BUILTIN_PARAGRAPH_ENGRAVINGS: readonly BuiltinParagraphEngraving[] 
     title: 'Готический архитектурный орнамент-бордюр со стрельчатыми арками, горгульями и розой ветров в центре',
     keywords: ['арк', 'готич', 'горгул', 'собор', 'колонн', 'зал', 'Черной Крепости', 'Чёрной Крепости', 'arch', 'gargoyle', 'gothic', 'hall'],
   },
+  {
+    id: 'engraving-17',
+    url: '/engravings/engraving-17.jpg',
+    title: 'Броненосный паровой колёсный парусник в штормовом проливе среди рифов',
+    keywords: [
+      'катер',
+      'пароход',
+      'парусник',
+      'корабл',
+      'судн',
+      'бриг',
+      'палуб',
+      'борт',
+      'мачт',
+      'колёс',
+      'колес',
+      'шторм',
+      'волн',
+      'пролив',
+      'фарватер',
+      'абордаж',
+      'кальмар',
+      'steamship',
+      'vessel',
+      'deck',
+      'storm',
+      'sea',
+    ],
+  },
+  {
+    id: 'engraving-18',
+    url: '/engravings/engraving-18.jpg',
+    title: 'Туманная портовая гавань с причалом, паровыми кранами и прибрежным маяком',
+    keywords: [
+      'гаван',
+      'порт',
+      'причал',
+      'пристан',
+      'пирс',
+      'маяк',
+      'мол',
+      'верф',
+      'док',
+      'лоцман',
+      'кран',
+      'якор',
+      'канат',
+      'швартов',
+      'harbor',
+      'harbour',
+      'lighthouse',
+      'dock',
+      'pier',
+      'wharf',
+    ],
+  },
+  {
+    id: 'engraving-19',
+    url: '/engravings/engraving-19.jpg',
+    title: 'Скалистый остров-архипелаг с рифами, остовом парохода и сигнальным костром',
+    keywords: [
+      'архипелаг',
+      'остров',
+      'атолл',
+      'риф',
+      'отмел',
+      'бухт',
+      'мыс',
+      'обломк',
+      'крушени',
+      'остов',
+      'сигнальн',
+      'костр',
+      'прилив',
+      'archipelago',
+      'island',
+      'reef',
+      'shipwreck',
+      'shore',
+    ],
+  },
+  {
+    id: 'engraving-20',
+    url: '/engravings/engraving-20.jpg',
+    title: 'Латунный батискаф и тяжёлый медный водолазный скафандр у затонувших колонн',
+    keywords: [
+      'батискаф',
+      'скафандр',
+      'водолаз',
+      'подводн',
+      'погружен',
+      'дно',
+      'глуб',
+      'иллюминатор',
+      'кессон',
+      'шлем',
+      'латун',
+      'наутилус',
+      'bathysphere',
+      'diver',
+      'diving',
+      'underwater',
+      'subsea',
+    ],
+  },
+  {
+    id: 'engraving-21',
+    url: '/engravings/engraving-21.jpg',
+    title: 'Машинное отделение с паровыми котлами, медными трубами, манометрами и шестернями',
+    keywords: [
+      'котл',
+      'котел',
+      'котельн',
+      'манометр',
+      'шестер',
+      'шестёр',
+      'клапан',
+      'труб',
+      'паров',
+      'пар',
+      'топк',
+      'механик',
+      'машинн',
+      'трюм',
+      'штольн',
+      'шлюз',
+      'boiler',
+      'steam',
+      'gear',
+      'valve',
+      'engine',
+      'pressure',
+    ],
+  },
+  {
+    id: 'engraving-22',
+    url: '/engravings/engraving-22.jpg',
+    title: 'Затонувший эллинг и подводная бездна с якорными цепями и силуэтом левиафана',
+    keywords: [
+      'эллинг',
+      'бездн',
+      'пучин',
+      'левиафан',
+      'спрут',
+      'разлом',
+      'затоплен',
+      'некропол',
+      'собор котлов',
+      'котловин',
+      'abyss',
+      'leviathan',
+      'sunken',
+      'shipyard',
+      'trench',
+    ],
+  },
 ];
 
 /**
  * Выбирает подходящую по смыслу панорамную гравюру из встроенной коллекции BUILTIN_PARAGRAPH_ENGRAVINGS,
  * исключая уже показанные в текущем прохождении (usedEngravingIds), чтобы гравюры не повторялись подряд (Задача T072).
- * Если все 16 гравюр уже были показаны, пул сбрасывается с исключением последней показанной гравюры.
+ * Если все гравюры из пула уже были показаны, пул сбрасывается с исключением последней показанной гравюры.
  */
 export function pickNextBuiltinEngraving(
   paragraph: Pick<
@@ -1319,18 +2049,242 @@ export function pickNextBuiltinEngraving(
 }
 
 /**
- * Создаёт начальное состояние новой игровой партии.
+ * 4 универсальные панорамные гравюры исходов (Спецификация 006 § 5, Спецификация 008):
+ * изолированы от случайного пула engraving-01..16 и подставляются только для финалов,
+ * смертельных ловушек и гибели в схватке с врагом.
+ */
+export const OUTCOME_ENGRAVINGS: Readonly<
+  Record<OutcomeEngravingKind, BuiltinParagraphEngraving>
+> = {
+  trap: {
+    id: 'ending-trap',
+    url: '/engravings/ending-trap.jpg',
+    title: 'Сработавшая западня и разбитый фонарь',
+    keywords: ['ловушк', 'западн', 'капкан', 'шлюз', 'маятник', 'яд', 'обвал', 'trap'],
+  },
+  combat_defeat: {
+    id: 'ending-combat',
+    url: '/engravings/ending-combat.jpg',
+    title: 'Переломленный меч на расколотом щите',
+    keywords: ['бой', 'схватк', 'враг', 'клинок', 'щит', 'пал', 'combat', 'duel'],
+  },
+  story_defeat: {
+    id: 'ending-defeat',
+    url: '/engravings/ending-defeat.jpg',
+    title: 'Разбитые песочные часы и огарок свечи',
+    keywords: ['провал', 'поражен', 'утрат', 'тьма', 'плен', 'проигрыш', 'defeat'],
+  },
+  victory: {
+    id: 'ending-victory',
+    url: '/engravings/ending-victory.jpg',
+    title: 'Свиток хроники и клинок в лавровом венке под восходом солнца',
+    keywords: ['побед', 'триумф', 'рассвет', 'лавра', 'свиток', 'слава', 'victory'],
+  },
+};
+
+export type OutcomeEngravingTheme = 'classic' | 'maritime';
+
+/**
+ * Морской стимпанк-набор из 4 канонических гравюр исходов (Спецификация 013):
+ * дополняет базовую четвёрку для «Архипелага Железного Прилива» и морских стимпанк-книг,
+ * сохраняя классические гравюры исходов для Томов I–III.
+ */
+export const MARITIME_OUTCOME_ENGRAVINGS: Readonly<
+  Record<OutcomeEngravingKind, BuiltinParagraphEngraving>
+> = {
+  trap: {
+    id: 'ending-sea-trap',
+    url: '/engravings/ending-sea-trap.jpg',
+    title: 'Прорванный паропровод, сорванный клапан шлюза и треснувший иллюминатор',
+    keywords: ['ловушк', 'шлюз', 'клапан', 'паропровод', 'манометр', 'иллюминатор', 'мина', 'trap'],
+  },
+  combat_defeat: {
+    id: 'ending-sea-combat',
+    url: '/engravings/ending-sea-combat.jpg',
+    title: 'Переломленный палаш и помятый медный водолазный шлем на палубе',
+    keywords: ['бой', 'палаш', 'гарпун', 'шлем', 'водолаз', 'палуб', 'combat', 'duel'],
+  },
+  story_defeat: {
+    id: 'ending-sea-defeat',
+    url: '/engravings/ending-sea-defeat.jpg',
+    title: 'Треснувший барометр, сломанный секстант и погасший маяк на горизонте',
+    keywords: ['провал', 'барометр', 'секстант', 'лоцман', 'маяк', 'туман', 'defeat'],
+  },
+  victory: {
+    id: 'ending-sea-victory',
+    url: '/engravings/ending-sea-victory.jpg',
+    title: 'Целый абордажный палаш и компас в лаврах под светом Белого Маяка',
+    keywords: ['побед', 'триумф', 'компас', 'маяк', 'рассвет', 'палаш', 'victory'],
+  },
+};
+
+const MARITIME_THEME_REGEX =
+  /iron-tide|архипелаг|железн\S*\s+прилив|батискаф|подводн\S*\s+верф|бел\S*\s+маяк|пароход|броненос|стимпанк|водолаз|левиафан|шлюз|катер/i;
+
+export function resolveOutcomeEngravingTheme(
+  quest?: Pick<QuestPassport, 'id' | 'offlineBookId' | 'title' | 'premise'> | null,
+): OutcomeEngravingTheme {
+  if (!quest) {
+    return 'classic';
+  }
+  const combined = `${quest.offlineBookId ?? ''} ${quest.id ?? ''} ${quest.title ?? ''} ${quest.premise ?? ''}`;
+  return MARITIME_THEME_REGEX.test(combined) ? 'maritime' : 'classic';
+}
+
+export const UNIVERSAL_COMBAT_NECROLOGUES = [
+  {
+    id: 'combat-duel-fatal',
+    title: 'Павший клинок',
+    buildParagraphs: (enemyName: string): readonly [string, string] => [
+      `Последний выпад противника («${enemyName}») пробивает вашу защиту, и холод мгновенно разливается по жилам. Ослабевшие пальцы разжимаются, роняя оружие наземь, а шум схватки сменяется глухой, вязкой тишиной.`,
+      'Ваш путь обрывается на пороге несвершённого замысла — донести начатое до последней страницы предстоит кому-то другому.',
+    ],
+  },
+  {
+    id: 'combat-exhaustion-fatal',
+    title: 'Исход неравной схватки',
+    buildParagraphs: (enemyName: string): readonly [string, string] => [
+      `Вы держитесь до последнего вздоха, но накопленные раны и усталость берут верх. После очередного тяжёлого столкновения с противником («${enemyName}») колени подгибаются, в глазах темнеет, и земля уходит из-под ног.`,
+      'Над полем схватки опускается мгла, а летопись вашего странствия обрывается на полуслове.',
+    ],
+  },
+  {
+    id: 'combat-flee-fatal',
+    title: 'Роковое отступление',
+    buildParagraphs: (enemyName: string): readonly [string, string] => [
+      `Попытка разорвать дистанцию оборачивается роковым промедлением: противник («${enemyName}») настигает вас прежде, чем удаётся укрыться. Резкая боль обрывает бег и дыхание, и тьма быстро смыкается над вами.`,
+      'Странствие завершается на полпути, не дойдя до развязки.',
+    ],
+  },
+] as const;
+
+const TRAP_HINT_REGEX =
+  /ловуш|западн|капкан|шлюз|маятник|газ|яд|обвал|пропаст|бездн|шип|плит|механизм|водоворот|trap|pit|gas|pendulum/i;
+
+/**
+ * Определяет семантический вид гравюры исхода для финального параграфа.
+ */
+export function resolveOutcomeEngravingKind(
+  paragraph: Pick<StoryParagraph, 'isEnding' | 'endingCause' | 'title' | 'content'> | null | undefined,
+  options?: { readonly visitedCount?: number },
+): OutcomeEngravingKind | null {
+  if (!paragraph || !paragraph.isEnding) {
+    return null;
+  }
+  if (paragraph.isEnding === 'victory') {
+    return 'victory';
+  }
+  if (paragraph.endingCause === 'combat_defeat') {
+    return 'combat_defeat';
+  }
+  if (paragraph.endingCause === 'trap') {
+    return 'trap';
+  }
+  if (paragraph.endingCause === 'defeat') {
+    return 'story_defeat';
+  }
+  if (
+    typeof options?.visitedCount === 'number' &&
+    options.visitedCount < MIN_PARAGRAPHS_FOR_VICTORY
+  ) {
+    return 'trap';
+  }
+  const combinedText = `${paragraph.title ?? ''} ${paragraph.content.join(' ')}`;
+  if (TRAP_HINT_REGEX.test(combinedText)) {
+    return 'trap';
+  }
+  return 'story_defeat';
+}
+
+export function resolveOutcomeEngraving(
+  kind: OutcomeEngravingKind,
+  themeOrQuest:
+    | OutcomeEngravingTheme
+    | Pick<QuestPassport, 'id' | 'offlineBookId' | 'title' | 'premise'>
+    | null = 'classic',
+): BuiltinParagraphEngraving {
+  const theme: OutcomeEngravingTheme =
+    typeof themeOrQuest === 'string'
+      ? themeOrQuest
+      : resolveOutcomeEngravingTheme(themeOrQuest);
+  return theme === 'maritime'
+    ? MARITIME_OUTCOME_ENGRAVINGS[kind]
+    : OUTCOME_ENGRAVINGS[kind];
+}
+
+/**
+ * Формирует универсальный краткий параграф-некролог без контекста сеттинга
+ * для гибели от врага (в раундах боя или при попытке отступления).
+ */
+export function buildCombatDefeatNecrologue(
+  combat: CombatState,
+  paragraphNumber: number,
+  options?: { readonly illustrationUrl?: string },
+): StoryParagraph {
+  const combatHistory = Array.isArray(combat.history) ? combat.history : [];
+  const lastRound =
+    combatHistory.length > 0
+      ? combatHistory[combatHistory.length - 1]
+      : undefined;
+  const diedWhileFleeing = Boolean(
+    lastRound &&
+      lastRound.heroAttackStrength === 0 &&
+      lastRound.heroDamageTaken > 0 &&
+      typeof lastRound.summary === 'string' &&
+      lastRound.summary.toLowerCase().includes('отступ'),
+  );
+
+  const enemyName =
+    typeof combat.enemy?.name === 'string' && combat.enemy.name.trim()
+      ? combat.enemy.name.trim()
+      : 'Неизвестный противник';
+  const roundCount =
+    typeof combat.round === 'number' && Number.isFinite(combat.round)
+      ? combat.round
+      : 1;
+
+  const template = diedWhileFleeing
+    ? UNIVERSAL_COMBAT_NECROLOGUES[2]
+    : UNIVERSAL_COMBAT_NECROLOGUES[
+        Math.abs(paragraphNumber + roundCount + enemyName.length) % 2
+      ] ?? UNIVERSAL_COMBAT_NECROLOGUES[0];
+
+  return {
+    number: paragraphNumber,
+    title: template.title,
+    content: [...template.buildParagraphs(enemyName)],
+    choices: [],
+    isEnding: 'defeat',
+    endingCause: 'combat_defeat',
+    isMajorEvent: true,
+    illustrationPrompt: `A broadsword snapped in half across a split wooden shield and fallen traveler cloak after a mortal combat encounter with ${enemyName}, vintage fantasy woodcut engraving, no text`,
+    ...(options?.illustrationUrl
+      ? { illustrationUrl: options.illustrationUrl }
+      : {}),
+  };
+}
+
+
+/**
+ * Создаёт начальное состояние новой игровой партии (с учётом происхождения героя и Памяти летописи).
  */
 export function createInitialGameState(
   questPassport: QuestPassport = DEFAULT_QUEST_PRESETS[0],
   rng: RandomGenerator = Math.random,
+  origin: HeroOriginId = 'duelist',
 ): GameState {
-  const { hero, inventory } = rollInitialHeroStats(rng);
+  const {
+    hero,
+    inventory,
+    equippedGear,
+    origin: resolvedOrigin,
+  } = rollInitialHeroStats(rng, origin);
   return {
     phase: 'title',
     questPassport,
     hero,
     inventory,
+    equippedGear: equippedGear ?? createDefaultEquippedGear(),
     currentParagraph: null,
     history: [],
     combat: null,
@@ -1340,6 +2294,12 @@ export function createInitialGameState(
     currentAct: 1,
     paragraphsSinceLastCombat: 0,
     usedEngravingIds: [],
+    chronicleMemory: createEmptyChronicleMemory(),
+    clues: [],
+    usedClues: [],
+    heroOrigin: resolvedOrigin,
+    originAbilityUsed: false,
+    adventureMetrics: createEmptyAdventureMetrics(),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -1347,17 +2307,21 @@ export function createInitialGameState(
 /**
  * Проверка Удачи:
  * - Бросается 2d6.
- * - Если сумма <= текущей Удачи (и текущая Удача > 0), проверка успешна.
+ * - Если сумма <= (текущая Удача + бонус порога от амулетов) и текущая Удача > 0, проверка успешна.
  * - После каждой проверки текущий показатель Удачи уменьшается на 1 (не ниже 0).
  */
 export function testLuck(
   hero: HeroStats,
   rng: RandomGenerator = Math.random,
+  options?: { readonly inventory?: readonly InventoryItem[] },
 ): StatCheckOutcome {
   const { dice, total } = roll2d6(rng);
-  const targetLuck = hero.luck.current;
-  const success = targetLuck > 0 && total <= targetLuck;
-  const nextLuckCurrent = Math.max(0, targetLuck - 1);
+  const luckBonus = options?.inventory
+    ? computeEquipmentBonuses(options.inventory).luckThresholdBonus
+    : 0;
+  const effectiveTargetLuck = hero.luck.current + luckBonus;
+  const success = hero.luck.current > 0 && total <= effectiveTargetLuck;
+  const nextLuckCurrent = Math.max(0, hero.luck.current - 1);
 
   const updatedHero: HeroStats = {
     ...hero,
@@ -1367,15 +2331,16 @@ export function testLuck(
     },
   };
 
+  const bonusLabel = luckBonus > 0 ? ` (+${luckBonus} от амулета)` : '';
   const result: CheckResult = {
     type: 'luck',
     success,
     roll: dice,
     rollTotal: total,
-    targetValue: targetLuck,
+    targetValue: effectiveTargetLuck,
     details: success
-      ? `Удача улыбнулась вам! Выпало ${total} (при Удаче ${targetLuck}). Удача снижена до ${nextLuckCurrent}.`
-      : `Удача отвернулась! Выпало ${total} (требовалось не более ${targetLuck}). Удача снижена до ${nextLuckCurrent}.`,
+      ? `Удача улыбнулась вам! Выпало ${total} (при пороге ${effectiveTargetLuck}${bonusLabel}). Удача снижена до ${nextLuckCurrent}.`
+      : `Удача отвернулась! Выпало ${total} (требовалось не более ${effectiveTargetLuck}${bonusLabel}). Удача снижена до ${nextLuckCurrent}.`,
   };
 
   return {
@@ -1387,16 +2352,22 @@ export function testLuck(
 /**
  * Проверка Мастерства:
  * - Бросается 2d6.
- * - Если сумма <= текущего Мастерства, проверка успешна.
+ * - Если сумма <= (текущее Мастерство + бонус происхождения), проверка успешна.
  * - Мастерство при проверке не расходуется.
  */
 export function testSkill(
   hero: HeroStats,
   rng: RandomGenerator = Math.random,
+  options?: { readonly heroOrigin?: HeroOriginId },
 ): StatCheckOutcome {
   const { dice, total } = roll2d6(rng);
-  const targetSkill = hero.skill.current;
+  const originBonus =
+    options?.heroOrigin && options.heroOrigin in HERO_ORIGINS
+      ? HERO_ORIGINS[options.heroOrigin].skillCheckBonus
+      : 0;
+  const targetSkill = hero.skill.current + originBonus;
   const success = total <= targetSkill;
+  const bonusLabel = originBonus > 0 ? ` (+${originBonus} «Следопыт»)` : '';
 
   const result: CheckResult = {
     type: 'skill',
@@ -1405,8 +2376,8 @@ export function testSkill(
     rollTotal: total,
     targetValue: targetSkill,
     details: success
-      ? `Проверка Мастерства успешна! Выпало ${total} (при Мастерстве ${targetSkill}).`
-      : `Проверка Мастерства провалена! Выпало ${total} (требовалось не более ${targetSkill}).`,
+      ? `Проверка Мастерства успешна! Выпало ${total} (при Мастерстве ${targetSkill}${bonusLabel}).`
+      : `Проверка Мастерства провалена! Выпало ${total} (требовалось не более ${targetSkill}${bonusLabel}).`,
   };
 
   return {
@@ -1436,6 +2407,9 @@ export function initCombatState(
     canTestLuckThisRound: false,
     status: 'ongoing',
     victoryTargetParagraph,
+    adaptationBonus: 0,
+    lostRoundsCount: 0,
+    enemySurrendered: false,
   };
 }
 
@@ -1450,16 +2424,25 @@ function evaluateCombatStatus(heroStamina: number, enemyStamina: number): Combat
 }
 
 /**
- * Расчёт одного раунда боя:
+ * Расчёт одного раунда боя с учётом черт врага, пассивных бонусов снаряжения и происхождения героя (Задача T080):
  * - Сила удара врага = 2d6 + Мастерство врага
- * - Сила удара героя = 2d6 + Мастерство героя
- * - Победитель раунда наносит 2 единицы урона Выносливости проигравшего.
- * - При равенстве удары парированы (0 урона).
+ * - Сила удара героя = 2d6 + Мастерство героя + attackBonus экипировки + бонус Фехтовальщика в 1-м раунде
+ * - Черты врага:
+ *   - armored: обычный удар героя наносит 1 урон вместо 2
+ *   - heavy_strike: удар врага наносит 3 урона вместо 2
+ *   - regenerating: живой враг восстанавливает +1 Выносливости в конце каждого чётного раунда
+ * - Прямая защита (armorBonus) снижает урон от удара врага на 1 (минимум до 1 урона).
  */
 export function resolveCombatRound(
   hero: HeroStats,
   combatState: CombatState,
   rng: RandomGenerator = Math.random,
+  options?: {
+    readonly inventory?: readonly InventoryItem[];
+    readonly heroOrigin?: HeroOriginId;
+    readonly equippedGear?: HeroEquipmentSlots;
+    readonly clues?: readonly string[];
+  },
 ): CombatResolutionOutcome {
   if (combatState.status !== 'ongoing') {
     const lastRound =
@@ -1485,8 +2468,48 @@ export function resolveCombatRound(
   const heroDice = roll2d6(rng);
   const enemyDice = roll2d6(rng);
 
-  const heroAttackStrength = heroDice.total + hero.skill.current;
-  const enemyAttackStrength = enemyDice.total + combatState.enemy.skill;
+  const equipBonuses = computeEquipmentBonuses(
+    options?.inventory ?? [],
+    options?.equippedGear,
+  );
+  const unarmedPenalty =
+    options?.equippedGear && options.equippedGear.weapon === null ? -1 : 0;
+  const originFirstRoundBonus =
+    nextRoundNumber === 1 &&
+    options?.heroOrigin &&
+    options.heroOrigin in HERO_ORIGINS
+      ? HERO_ORIGINS[options.heroOrigin].firstRoundAttackBonus
+      : 0;
+
+  const weaknessClueName = combatState.enemy.weaknessClue?.trim();
+  const weaknessClueActive = Boolean(
+    weaknessClueName && hasClue(options?.clues ?? [], weaknessClueName),
+  );
+  const clueVulnerabilityBonus = weaknessClueActive ? 1 : 0;
+
+  const prevAdaptationBonus = Math.max(0, Math.round(combatState.adaptationBonus ?? 0));
+  const prevLostRounds = Math.max(0, Math.round(combatState.lostRoundsCount ?? 0));
+
+  const effectiveHeroBaseSkill =
+    hero.skill.current +
+    equipBonuses.attackBonus +
+    unarmedPenalty +
+    clueVulnerabilityBonus;
+
+  const heroAttackStrength =
+    heroDice.total +
+    effectiveHeroBaseSkill +
+    originFirstRoundBonus +
+    prevAdaptationBonus;
+
+  const trait = combatState.enemy.trait;
+  const isEnemyAmbusherRound1 = trait === 'ambusher' && nextRoundNumber === 1;
+  const isEnemyFrenziedActive = trait === 'frenzied' && combatState.enemy.stamina <= 3;
+  const enemyTraitAttackBonus =
+    (isEnemyAmbusherRound1 ? 1 : 0) + (isEnemyFrenziedActive ? 1 : 0);
+
+  const enemyAttackStrength =
+    enemyDice.total + combatState.enemy.skill + enemyTraitAttackBonus;
 
   let outcome: CombatRoundOutcome = 'draw';
   let heroDamageTaken = 0;
@@ -1495,20 +2518,95 @@ export function resolveCombatRound(
 
   if (heroAttackStrength > enemyAttackStrength) {
     outcome = 'hero_hit';
-    enemyDamageTaken = BASE_COMBAT_DAMAGE;
-    summary = `Раунд ${nextRoundNumber}: ваша сила удара ${heroAttackStrength} против ${enemyAttackStrength}. Вы ранили противника на ${BASE_COMBAT_DAMAGE} Выносливости!`;
+    const attackDiff = heroAttackStrength - enemyAttackStrength;
+    const isCrushingBlow = attackDiff >= 5;
+    const isArmorEffective = trait === 'armored' && !weaknessClueActive;
+    const baseHitDamage = isArmorEffective
+      ? isCrushingBlow
+        ? 2
+        : 1
+      : isCrushingBlow
+        ? 3
+        : BASE_COMBAT_DAMAGE;
+    const frenziedExtraDamage = isEnemyFrenziedActive ? 1 : 0;
+    enemyDamageTaken = baseHitDamage + frenziedExtraDamage;
+
+    const tags: string[] = [];
+    if (isCrushingBlow) {
+      tags.push(`сокрушительный перевес +${attackDiff}`);
+    }
+    if (isEnemyFrenziedActive) {
+      tags.push('ослабленная защита яростного врага +1 урон');
+    }
+
+    if (isArmorEffective) {
+      summary = `Раунд ${nextRoundNumber}: ваша сила удара ${heroAttackStrength} против ${enemyAttackStrength}. Крепкая броня врага смягчила удар (${enemyDamageTaken} урон${enemyDamageTaken === 1 ? '' : 'а'} Выносливости${tags.length > 0 ? `: ${tags.join(', ')}` : ''}).`;
+    } else if (trait === 'armored' && weaknessClueActive) {
+      summary = `Раунд ${nextRoundNumber}: ваша сила удара ${heroAttackStrength} против ${enemyAttackStrength}. Уязвимость «${weaknessClueName}» пробила броню врага (${enemyDamageTaken} урона Выносливости${tags.length > 0 ? `: ${tags.join(', ')}` : ''})!`;
+    } else if (weaknessClueActive) {
+      summary = `Раунд ${nextRoundNumber}: ваша сила удара ${heroAttackStrength} против ${enemyAttackStrength} (учтена уязвимость «${weaknessClueName}»). Вы ранили противника на ${enemyDamageTaken} Выносливости${tags.length > 0 ? ` (${tags.join(', ')})` : ''}!`;
+    } else {
+      summary = `Раунд ${nextRoundNumber}: ваша сила удара ${heroAttackStrength} против ${enemyAttackStrength}. Вы ранили противника на ${enemyDamageTaken} Выносливости${tags.length > 0 ? ` (${tags.join(', ')})` : ''}!`;
+    }
   } else if (enemyAttackStrength > heroAttackStrength) {
     outcome = 'enemy_hit';
-    heroDamageTaken = BASE_COMBAT_DAMAGE;
-    summary = `Раунд ${nextRoundNumber}: сила удара врага ${enemyAttackStrength} превысила вашу ${heroAttackStrength}. Вы теряете ${BASE_COMBAT_DAMAGE} Выносливости!`;
+    const rawEnemyDamage = trait === 'heavy_strike' ? 3 : BASE_COMBAT_DAMAGE;
+    heroDamageTaken = Math.max(1, rawEnemyDamage - equipBonuses.armorBonus);
+    summary = `Раунд ${nextRoundNumber}: сила удара врага ${enemyAttackStrength} превысила вашу ${heroAttackStrength}. Вы теряете ${heroDamageTaken} Выносливости!`;
   } else {
     outcome = 'draw';
     summary = `Раунд ${nextRoundNumber}: клинки скрестились на равных (${heroAttackStrength} против ${enemyAttackStrength}). Оба бойца парировали удар.`;
   }
 
   const nextHeroStamina = Math.max(0, hero.stamina.current - heroDamageTaken);
-  const nextEnemyStamina = Math.max(0, combatState.enemy.stamina - enemyDamageTaken);
-  const status = evaluateCombatStatus(nextHeroStamina, nextEnemyStamina);
+  let nextEnemyStamina = Math.max(0, combatState.enemy.stamina - enemyDamageTaken);
+  let enemyRegenerated = 0;
+
+  if (
+    trait === 'regenerating' &&
+    nextEnemyStamina > 0 &&
+    nextHeroStamina > 0 &&
+    nextRoundNumber % 2 === 0 &&
+    nextEnemyStamina < combatState.enemy.maxStamina
+  ) {
+    if (weaknessClueActive) {
+      summary += ` Регенерация врага подавлена уязвимостью «${weaknessClueName}».`;
+    } else {
+      const healed = Math.min(1, combatState.enemy.maxStamina - nextEnemyStamina);
+      nextEnemyStamina += healed;
+      enemyRegenerated = healed;
+      summary += ' Противник восстанавливает +1 Выносливости за счёт регенерации.';
+    }
+  }
+
+  let status = evaluateCombatStatus(nextHeroStamina, nextEnemyStamina);
+  let enemySurrendered = Boolean(combatState.enemySurrendered);
+
+  if (
+    trait === 'cowardly' &&
+    nextHeroStamina > 0 &&
+    nextEnemyStamina > 0 &&
+    nextEnemyStamina <= 2
+  ) {
+    status = 'victory';
+    enemySurrendered = true;
+    summary += ' Противник в ужасе бросает оружие и спасается бегством (Выносливость ≤ 2)!';
+  }
+
+  const nextLostRoundsCount = prevLostRounds + (outcome === 'enemy_hit' ? 1 : 0);
+  let nextAdaptationBonus = prevAdaptationBonus;
+  let adaptationTriggered = false;
+
+  if (
+    status === 'ongoing' &&
+    outcome === 'enemy_hit' &&
+    nextLostRoundsCount % 2 === 0 &&
+    combatState.enemy.skill - (effectiveHeroBaseSkill + prevAdaptationBonus) >= 3
+  ) {
+    nextAdaptationBonus = prevAdaptationBonus + 1;
+    adaptationTriggered = true;
+    summary += ' Вы изучили манеру боя противника: +1 к силе удара до конца схватки.';
+  }
 
   const roundResult: CombatRoundResult = {
     round: nextRoundNumber,
@@ -1519,6 +2617,8 @@ export function resolveCombatRound(
     outcome,
     heroDamageTaken,
     enemyDamageTaken,
+    ...(enemyRegenerated > 0 ? { enemyRegenerated } : {}),
+    ...(adaptationTriggered ? { adaptationTriggered: true } : {}),
     summary,
   };
 
@@ -1543,6 +2643,9 @@ export function resolveCombatRound(
     history: [...combatState.history, roundResult],
     canTestLuckThisRound,
     status,
+    adaptationBonus: nextAdaptationBonus,
+    lostRoundsCount: nextLostRoundsCount,
+    enemySurrendered,
   };
 
   return {
@@ -1553,18 +2656,19 @@ export function resolveCombatRound(
 }
 
 /**
- * Применение «Проверки Удачи» в бою к результату последнего раунда:
+ * Применение «Проверки Удачи» в бою к результату последнего раунда (с учётом черт врага и брони):
  * - Если герой нанёс удар ('hero_hit'):
- *   - Удача: урон врагу увеличивается с 2 до 4 (+2 дополнительного урона).
- *   - Неудача: удар оказался скользящим, урон врагу снижается с 2 до 1 (враг восстанавливает +1 Выносливости).
+ *   - Удача: удар становится критическим — итоговый урон врагу составляет 4 (даже против бронированного врага).
+ *   - Неудача: удар оказался скользящим — итоговый урон врагу составляет 1.
  * - Если враг нанёс удар ('enemy_hit'):
- *   - Удача: герой увернулся от полного удара, урон снижается с 2 до 1 (герой восстанавливает +1 Выносливости).
- *   - Неудача: рана оказалась глубже, урон герою увеличивается с 2 до 3 (герой теряет ещё 1 Выносливость).
+ *   - Удача: урон врага снижается на 1 (с 2 до 1, с 3 до 2 или с 1 до 0).
+ *   - Неудача: рана оказалась глубже, урон врага возрастает на +1 (с 2 до 3 или с 3 до 4).
  */
 export function applyLuckInCombat(
   hero: HeroStats,
   combatState: CombatState,
   rng: RandomGenerator = Math.random,
+  options?: { readonly inventory?: readonly InventoryItem[] },
 ): CombatResolutionOutcome {
   const lastIndex = combatState.history.length - 1;
   if (
@@ -1595,7 +2699,7 @@ export function applyLuckInCombat(
   }
 
   const lastRound = combatState.history[lastIndex];
-  const luckCheck = testLuck(hero, rng);
+  const luckCheck = testLuck(hero, rng, { inventory: options?.inventory });
   let nextHeroStamina = luckCheck.hero.stamina.current;
   let nextEnemyStamina = combatState.enemy.stamina;
   let updatedHeroDamage = lastRound.heroDamageTaken;
@@ -1604,40 +2708,58 @@ export function applyLuckInCombat(
 
   if (lastRound.outcome === 'hero_hit') {
     if (luckCheck.result.success) {
-      // Усиление удара с 2 до 4 (дополнительно 2 единицы урона врагу)
-      const extraDamage = LUCK_BOOSTED_COMBAT_DAMAGE - BASE_COMBAT_DAMAGE;
+      const targetDamage = LUCK_BOOSTED_COMBAT_DAMAGE;
+      const extraDamage = Math.max(0, targetDamage - lastRound.enemyDamageTaken);
       nextEnemyStamina = Math.max(0, nextEnemyStamina - extraDamage);
-      updatedEnemyDamage = LUCK_BOOSTED_COMBAT_DAMAGE;
-      luckAppendix = ` [Испытание Удачи: УСПЕХ (${luckCheck.result.rollTotal} ≤ ${luckCheck.result.targetValue}) — удар усилен до ${LUCK_BOOSTED_COMBAT_DAMAGE} урона!]`;
+      updatedEnemyDamage = targetDamage;
+      luckAppendix = ` [Испытание Удачи: УСПЕХ (${luckCheck.result.rollTotal} ≤ ${luckCheck.result.targetValue}) — удар усилен до ${targetDamage} урона!]`;
     } else {
-      // Снижение удара с 2 до 1 (возврат 1 единицы Выносливости врагу)
-      const restored = BASE_COMBAT_DAMAGE - LUCK_WEAKENED_COMBAT_DAMAGE;
+      const targetDamage = LUCK_WEAKENED_COMBAT_DAMAGE;
+      const restored = Math.max(0, lastRound.enemyDamageTaken - targetDamage);
       nextEnemyStamina = clamp(
         nextEnemyStamina + restored,
         0,
         combatState.enemy.maxStamina,
       );
-      updatedEnemyDamage = LUCK_WEAKENED_COMBAT_DAMAGE;
-      luckAppendix = ` [Испытание Удачи: ПРОВАЛ (${luckCheck.result.rollTotal} > ${luckCheck.result.targetValue}) — клинок лишь оцарапал врага на ${LUCK_WEAKENED_COMBAT_DAMAGE} урон.]`;
+      updatedEnemyDamage = targetDamage;
+      luckAppendix = ` [Испытание Удачи: ПРОВАЛ (${luckCheck.result.rollTotal} > ${luckCheck.result.targetValue}) — клинок лишь оцарапал врага на ${targetDamage} урон.]`;
     }
   } else if (lastRound.outcome === 'enemy_hit') {
     if (luckCheck.result.success) {
-      // Смягчение полученного урона с 2 до 1 (возврат 1 единицы Выносливости герою)
-      const mitigated = BASE_COMBAT_DAMAGE - LUCK_MITIGATED_ENEMY_DAMAGE;
+      const targetDamage =
+        lastRound.heroDamageTaken <= 1
+          ? 0
+          : Math.max(LUCK_MITIGATED_ENEMY_DAMAGE, lastRound.heroDamageTaken - 1);
+      const mitigated = Math.max(0, lastRound.heroDamageTaken - targetDamage);
       nextHeroStamina = clamp(
         nextHeroStamina + mitigated,
         0,
         luckCheck.hero.stamina.max,
       );
-      updatedHeroDamage = LUCK_MITIGATED_ENEMY_DAMAGE;
-      luckAppendix = ` [Испытание Удачи: УСПЕХ (${luckCheck.result.rollTotal} ≤ ${luckCheck.result.targetValue}) — вы уклонились, снизив урон до ${LUCK_MITIGATED_ENEMY_DAMAGE}!]`;
+      updatedHeroDamage = targetDamage;
+      luckAppendix = ` [Испытание Удачи: УСПЕХ (${luckCheck.result.rollTotal} ≤ ${luckCheck.result.targetValue}) — вы уклонились, снизив урон до ${targetDamage}!]`;
     } else {
-      // Увеличение полученного урона с 2 до 3 (ещё 1 единица урона герою)
-      const extraPenalty = LUCK_PENALTY_ENEMY_DAMAGE - BASE_COMBAT_DAMAGE;
+      const targetDamage = lastRound.heroDamageTaken + 1;
+      const extraPenalty = Math.max(0, targetDamage - lastRound.heroDamageTaken);
       nextHeroStamina = Math.max(0, nextHeroStamina - extraPenalty);
-      updatedHeroDamage = LUCK_PENALTY_ENEMY_DAMAGE;
-      luckAppendix = ` [Испытание Удачи: ПРОВАЛ (${luckCheck.result.rollTotal} > ${luckCheck.result.targetValue}) — удар врага оказался тяжёлым (${LUCK_PENALTY_ENEMY_DAMAGE} урона).]`;
+      updatedHeroDamage = targetDamage;
+      luckAppendix = ` [Испытание Удачи: ПРОВАЛ (${luckCheck.result.rollTotal} > ${luckCheck.result.targetValue}) — удар врага оказался тяжёлым (${targetDamage} урона).]`;
     }
+  }
+
+  let nextStatus = evaluateCombatStatus(nextHeroStamina, nextEnemyStamina);
+  let enemySurrendered = Boolean(combatState.enemySurrendered);
+
+  if (
+    combatState.enemy.trait === 'cowardly' &&
+    nextHeroStamina > 0 &&
+    nextEnemyStamina > 0 &&
+    nextEnemyStamina <= 2
+  ) {
+    nextStatus = 'victory';
+    enemySurrendered = true;
+    luckAppendix +=
+      ' Противник в ужасе бросает оружие и спасается бегством (Выносливость ≤ 2)!';
   }
 
   const updatedRoundResult: CombatRoundResult = {
@@ -1651,8 +2773,6 @@ export function applyLuckInCombat(
 
   const nextHistory = [...combatState.history];
   nextHistory[lastIndex] = updatedRoundResult;
-
-  const nextStatus = evaluateCombatStatus(nextHeroStamina, nextEnemyStamina);
 
   const updatedHero: HeroStats = {
     ...luckCheck.hero,
@@ -1671,6 +2791,7 @@ export function applyLuckInCombat(
     history: nextHistory,
     canTestLuckThisRound: false,
     status: nextStatus,
+    enemySurrendered,
   };
 
   return {
@@ -1681,11 +2802,9 @@ export function applyLuckInCombat(
 }
 
 /**
- * Применение одноразового боевого магического свитка в «Листе схватки» (Задача T051, Спецификация 004 § 3):
- * - Тратит 1 раунд боя (вместо обычного броска атаки) и уничтожает (расходует) свиток из рюкзака.
- * - Срабатывает гарантированно (без промаха, без ответного урона в этом раунде и без усиления Удачей).
- * - Наносит фиксированный урон (3–4 ед. Выносливости врага), снижает Мастерство врага (на 1–2 ед., минимум до 4)
- *   или восстанавливает +3 Выносливости героя (до max).
+ * Применение одноразового боевого магического свитка в «Листе схватки» (Задачи T051, T080):
+ * - Тратит 1 раунд боя, расходует свиток и срабатывает гарантированно.
+ * - Игнорирует крепкую броню (`armored`), а по врагу с `fire_vulnerable` атакующие свитки наносят +2 урона.
  */
 export function applyCombatScrollRound(
   state: GameState,
@@ -1711,7 +2830,14 @@ export function applyCombatScrollRound(
   }
 
   const nextRoundNumber = combatState.round + 1;
-  const enemyDamageTaken = Math.max(0, scrollDef.enemyStaminaDamage);
+  const fireVulnerabilityBonus =
+    combatState.enemy.trait === 'fire_vulnerable' && scrollDef.enemyStaminaDamage > 0
+      ? 2
+      : 0;
+  const enemyDamageTaken = Math.max(
+    0,
+    scrollDef.enemyStaminaDamage + fireVulnerabilityBonus,
+  );
   const nextEnemyStamina = Math.max(0, combatState.enemy.stamina - enemyDamageTaken);
   const nextEnemySkill = Math.max(
     4,
@@ -1728,7 +2854,9 @@ export function applyCombatScrollRound(
 
   const effectParts: string[] = [];
   if (enemyDamageTaken > 0) {
-    effectParts.push(`враг теряет ${enemyDamageTaken} Выносливости`);
+    const bonusNote =
+      fireVulnerabilityBonus > 0 ? ' (включая +2 за уязвимость к огню)' : '';
+    effectParts.push(`враг теряет ${enemyDamageTaken} Выносливости${bonusNote}`);
   }
   if (actualSkillDrop > 0) {
     effectParts.push(`Мастерство врага снижено на ${actualSkillDrop} (до ${nextEnemySkill})`);
@@ -1739,10 +2867,22 @@ export function applyCombatScrollRound(
 
   const effectDescription =
     effectParts.length > 0 ? effectParts.join(', ') : scrollDef.effectSummary;
-  const summary = `Раунд ${nextRoundNumber}: Вы применили «${scrollDef.name}» — ${effectDescription}! Свиток рассыпался в пепел.`;
+  let summary = `Раунд ${nextRoundNumber}: Вы применили «${scrollDef.name}» — ${effectDescription}! Свиток рассыпался в пепел.`;
 
   const outcome: CombatRoundOutcome = enemyDamageTaken > 0 ? 'hero_hit' : 'draw';
-  const nextStatus = evaluateCombatStatus(nextHeroStamina, nextEnemyStamina);
+  let nextStatus = evaluateCombatStatus(nextHeroStamina, nextEnemyStamina);
+  let enemySurrendered = Boolean(combatState.enemySurrendered);
+
+  if (
+    combatState.enemy.trait === 'cowardly' &&
+    nextHeroStamina > 0 &&
+    nextEnemyStamina > 0 &&
+    nextEnemyStamina <= 2
+  ) {
+    nextStatus = 'victory';
+    enemySurrendered = true;
+    summary += ' Противник в ужасе бросает оружие и спасается бегством (Выносливость ≤ 2)!';
+  }
 
   const roundResult: CombatRoundResult = {
     round: nextRoundNumber,
@@ -1778,14 +2918,218 @@ export function applyCombatScrollRound(
     history: [...combatState.history, roundResult],
     canTestLuckThisRound: false,
     status: nextStatus,
+    enemySurrendered,
   };
+
+  const prevMetrics = state.adventureMetrics ?? createEmptyAdventureMetrics();
 
   return {
     ...state,
     hero: updatedHero,
     inventory: nextInventory,
     combat: updatedCombat,
+    adventureMetrics: {
+      ...prevMetrics,
+      scrollsUsed: prevMetrics.scrollsUsed + 1,
+    },
     updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Побег из активной схватки (Задача T080):
+ * - Недопустим при `enemy.canFlee === false` (финальные боссы / безысходные схватки).
+ * - Стоит герою 2 ед. Выносливости. При падении до 0 наступает поражение (`gameover`).
+ */
+export function attemptFleeCombat(state: GameState): GameState {
+  const combat = state.combat;
+  if (!combat || combat.status !== 'ongoing' || combat.enemy.canFlee === false) {
+    return state;
+  }
+
+  const nextRound = combat.round + 1;
+  const nextHeroStamina = Math.max(
+    0,
+    state.hero.stamina.current - FLEE_COMBAT_STAMINA_PENALTY,
+  );
+  const survived = nextHeroStamina > 0;
+  const prevMetrics = state.adventureMetrics ?? createEmptyAdventureMetrics();
+
+  const fleeRound: CombatRoundResult = {
+    round: nextRound,
+    heroRoll: [1, 1],
+    heroAttackStrength: 0,
+    enemyRoll: [1, 1],
+    enemyAttackStrength: 0,
+    outcome: 'enemy_hit',
+    heroDamageTaken: FLEE_COMBAT_STAMINA_PENALTY,
+    enemyDamageTaken: 0,
+    summary: survived
+      ? `Раунд ${nextRound}: Вы разорвали дистанцию и отступили из боя, потеряв ${FLEE_COMBAT_STAMINA_PENALTY} Выносливости.`
+      : `Раунд ${nextRound}: Вы попытались отступить, но удар вдогонку (-${FLEE_COMBAT_STAMINA_PENALTY} Выносливости) оказался роковым!`,
+  };
+
+  return {
+    ...state,
+    phase: survived ? state.phase : 'gameover',
+    hero: {
+      ...state.hero,
+      stamina: {
+        ...state.hero.stamina,
+        current: nextHeroStamina,
+      },
+    },
+    combat: {
+      ...combat,
+      round: nextRound,
+      history: [...combat.history, fleeRound],
+      canTestLuckThisRound: false,
+      status: survived ? 'fled' : 'defeat',
+    },
+    adventureMetrics: {
+      ...prevMetrics,
+      fleesCount: prevMetrics.fleesCount + 1,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Проверяет, доступен ли одноразовый бесплатный переброс таланта «Счастливчика» (Задача T080).
+ */
+export function canUseLuckyReroll(state: Pick<GameState, 'heroOrigin' | 'originAbilityUsed'>): boolean {
+  return state.heroOrigin === 'lucky_rogue' && state.originAbilityUsed !== true;
+}
+
+/**
+ * Одноразовый бесплатный переброс последней проверки Удачи или Мастерства для «Счастливчика» (Задача T080).
+ * Для проверки Удачи возвращает потраченную на неудачной попытке 1 ед. Удачи перед новым броском.
+ */
+export function rerollSkillOrLuckCheck(
+  state: GameState,
+  checkType: 'luck' | 'skill',
+  rng: RandomGenerator = Math.random,
+): {
+  readonly state: GameState;
+  readonly outcome: StatCheckOutcome;
+} | null {
+  if (!canUseLuckyReroll(state) || !state.lastCheckResult) {
+    return null;
+  }
+
+  const baseHero: HeroStats =
+    checkType === 'luck'
+      ? {
+          ...state.hero,
+          luck: {
+            ...state.hero.luck,
+            current: Math.min(state.hero.luck.max, state.hero.luck.current + 1),
+          },
+        }
+      : state.hero;
+
+  const outcome =
+    checkType === 'luck'
+      ? testLuck(baseHero, rng, { inventory: state.inventory })
+      : testSkill(baseHero, rng, { heroOrigin: state.heroOrigin });
+
+  return {
+    state: {
+      ...state,
+      hero: outcome.hero,
+      lastCheckResult: outcome.result,
+      originAbilityUsed: true,
+      updatedAt: new Date().toISOString(),
+    },
+    outcome,
+  };
+}
+
+/**
+ * Одноразовый бесплатный переброс последнего обычного раунда схватки для «Счастливчика» (Задача T080).
+ */
+export function rerollLastCombatRound(
+  state: GameState,
+  rng: RandomGenerator = Math.random,
+): {
+  readonly state: GameState;
+  readonly resolution: CombatResolutionOutcome;
+} | null {
+  const combat = state.combat;
+  if (
+    !canUseLuckyReroll(state) ||
+    !combat ||
+    combat.history.length === 0 ||
+    combat.status === 'victory' ||
+    combat.status === 'fled'
+  ) {
+    return null;
+  }
+
+  const lastRound = combat.history[combat.history.length - 1];
+  if (lastRound.scrollUsed || lastRound.luckTested) {
+    return null;
+  }
+
+  const restoredHeroStamina = clamp(
+    state.hero.stamina.current + lastRound.heroDamageTaken,
+    1,
+    state.hero.stamina.max,
+  );
+  const restoredEnemyStamina = clamp(
+    combat.enemy.stamina + lastRound.enemyDamageTaken - (lastRound.enemyRegenerated ?? 0),
+    1,
+    combat.enemy.maxStamina,
+  );
+
+  const revertedHero: HeroStats = {
+    ...state.hero,
+    stamina: {
+      ...state.hero.stamina,
+      current: restoredHeroStamina,
+    },
+  };
+
+  const revertedCombat: CombatState = {
+    ...combat,
+    enemy: {
+      ...combat.enemy,
+      stamina: restoredEnemyStamina,
+    },
+    round: Math.max(0, combat.round - 1),
+    history: combat.history.slice(0, -1),
+    canTestLuckThisRound: false,
+    status: 'ongoing',
+    adaptationBonus: Math.max(
+      0,
+      (combat.adaptationBonus ?? 0) - (lastRound.adaptationTriggered ? 1 : 0),
+    ),
+    lostRoundsCount: Math.max(
+      0,
+      (combat.lostRoundsCount ?? 0) - (lastRound.outcome === 'enemy_hit' ? 1 : 0),
+    ),
+    enemySurrendered: false,
+  };
+
+  const resolution = resolveCombatRound(revertedHero, revertedCombat, rng, {
+    inventory: state.inventory,
+    heroOrigin: state.heroOrigin,
+    equippedGear: state.equippedGear,
+    clues: state.clues,
+  });
+
+  const nextPhase = resolution.combat.status === 'defeat' ? 'gameover' : 'combat';
+
+  return {
+    state: {
+      ...state,
+      phase: nextPhase,
+      hero: resolution.hero,
+      combat: resolution.combat,
+      originAbilityUsed: true,
+      updatedAt: new Date().toISOString(),
+    },
+    resolution,
   };
 }
 
@@ -1827,9 +3171,81 @@ export function consumeProvision(state: GameState): GameState {
   };
 }
 
+function applyItemRemovalToInventoryAndGear(
+  inventory: readonly InventoryItem[],
+  equippedGear: HeroEquipmentSlots,
+  removedNames: readonly string[],
+): {
+  readonly inventory: InventoryItem[];
+  readonly equippedGear: HeroEquipmentSlots;
+  readonly gearChanged: boolean;
+} {
+  const removedNormalized = removedNames
+    .map(normalizeItemName)
+    .filter(Boolean);
+  const removedSet = new Set(removedNormalized);
+
+  const nextInventory = inventory.filter(
+    (item) => !removedSet.has(normalizeItemName(item.name)),
+  );
+
+  let nextGear: HeroEquipmentSlots = { ...equippedGear };
+  let gearChanged = false;
+
+  for (const normRemoved of removedNormalized) {
+    if (
+      nextGear.weapon !== null &&
+      (normalizeItemName(nextGear.weapon) === normRemoved ||
+        normRemoved === 'меч' ||
+        normRemoved === 'оружие')
+    ) {
+      nextGear = { ...nextGear, weapon: null };
+      gearChanged = true;
+    }
+    if (
+      nextGear.armor !== null &&
+      (normalizeItemName(nextGear.armor) === normRemoved ||
+        normRemoved === 'кожаный доспех' ||
+        normRemoved === 'доспех' ||
+        normRemoved === 'броня')
+    ) {
+      nextGear = { ...nextGear, armor: null };
+      gearChanged = true;
+    }
+    if (
+      nextGear.shield !== null &&
+      (normalizeItemName(nextGear.shield) === normRemoved ||
+        normRemoved === 'щит')
+    ) {
+      nextGear = { ...nextGear, shield: null };
+      gearChanged = true;
+    }
+    if (
+      nextGear.hasBackpack &&
+      (normRemoved === 'рюкзак' || normRemoved === 'походный рюкзак')
+    ) {
+      nextGear = { ...nextGear, hasBackpack: false };
+      gearChanged = true;
+    }
+    if (
+      nextGear.hasFlask &&
+      (normRemoved === 'фляга' || normRemoved === 'фляга с водой')
+    ) {
+      nextGear = { ...nextGear, hasFlask: false };
+      gearChanged = true;
+    }
+  }
+
+  return {
+    inventory: nextInventory,
+    equippedGear: nextGear,
+    gearChanged,
+  };
+}
+
 /**
  * Применение эффектов параграфа (изменение текущих и начальных статов с жёсткими капами 14/28/14,
- * золота, провизии и предметов в рюкзаке — Задачи T005, T051).
+ * золота, провизии, слотов экипировки и предметов в рюкзаке — Задачи T005, T051, T123).
  */
 export function applyParagraphEffects(
   state: GameState,
@@ -1885,13 +3301,19 @@ export function applyParagraphEffects(
     state.hero.provisions + (effects.provisionsDelta ?? 0),
   );
 
-  let nextInventory = [...state.inventory];
+  let nextGear: HeroEquipmentSlots = state.equippedGear
+    ? { ...state.equippedGear }
+    : createDefaultEquippedGear();
+  let nextInventory: InventoryItem[] = [...state.inventory];
 
   if (effects.itemsRemoved && effects.itemsRemoved.length > 0) {
-    const removedSet = new Set(effects.itemsRemoved.map(normalizeItemName));
-    nextInventory = nextInventory.filter(
-      (item) => !removedSet.has(normalizeItemName(item.name)),
+    const removalOutcome = applyItemRemovalToInventoryAndGear(
+      nextInventory,
+      nextGear,
+      effects.itemsRemoved,
     );
+    nextInventory = removalOutcome.inventory;
+    nextGear = removalOutcome.equippedGear;
   }
 
   if (effects.itemsAdded && effects.itemsAdded.length > 0) {
@@ -1899,19 +3321,70 @@ export function applyParagraphEffects(
       const trimmed = rawName.trim();
       if (!trimmed) continue;
       const normalized = normalizeItemName(trimmed);
+      const slotCategory = classifyEquipmentSlotItem(trimmed);
+
+      if (slotCategory === 'weapon') {
+        if (isStarterWeaponName(normalized)) {
+          if (nextGear.weapon === null) {
+            nextGear = { ...nextGear, weapon: 'Меч' };
+          }
+        } else {
+          nextGear = { ...nextGear, weapon: trimmed };
+          nextInventory = nextInventory.filter(
+            (item) => normalizeItemName(item.name) !== normalized,
+          );
+        }
+        continue;
+      }
+
+      if (slotCategory === 'armor') {
+        if (isStarterArmorName(normalized)) {
+          if (nextGear.armor === null) {
+            nextGear = { ...nextGear, armor: 'Кожаный доспех' };
+          }
+        } else {
+          nextGear = { ...nextGear, armor: trimmed };
+          nextInventory = nextInventory.filter(
+            (item) => normalizeItemName(item.name) !== normalized,
+          );
+        }
+        continue;
+      }
+
+      if (slotCategory === 'shield') {
+        nextGear = { ...nextGear, shield: trimmed };
+        nextInventory = nextInventory.filter(
+          (item) => normalizeItemName(item.name) !== normalized,
+        );
+        continue;
+      }
+
+      if (slotCategory === 'backpack') {
+        nextGear = { ...nextGear, hasBackpack: true };
+        continue;
+      }
+
+      if (slotCategory === 'flask') {
+        nextGear = { ...nextGear, hasFlask: true };
+        continue;
+      }
+
       const exists = nextInventory.some(
         (item) => normalizeItemName(item.name) === normalized,
       );
       if (!exists) {
+        const inferredModifiers = inferItemModifiers(trimmed);
         nextInventory.push({
           id: `item-${slugifyItemId(trimmed)}`,
           name: trimmed,
           isQuestItem: true,
+          ...(inferredModifiers ? { modifiers: inferredModifiers } : {}),
         });
       }
     }
   }
 
+  const { chronicleMemory, clues } = applyChronicleUpdates(state, effects);
   const nextPhase = nextStamina <= 0 ? 'gameover' : state.phase;
 
   return {
@@ -1925,33 +3398,268 @@ export function applyParagraphEffects(
       provisions: nextProvisions,
     },
     inventory: nextInventory,
+    equippedGear: nextGear,
+    chronicleMemory,
+    clues,
     updatedAt: new Date().toISOString(),
   };
 }
 
 /**
- * Проверяет, находится ли предмет с указанным названием в рюкзаке героя (регистронезависимо).
+ * Проверяет, находится ли предмет с указанным названием в рюкзаке или в слотах экипировки героя (регистронезависимо).
  */
 export function hasInventoryItem(
   inventory: readonly InventoryItem[],
   requiredItemName: string,
+  equippedGear?: HeroEquipmentSlots,
 ): boolean {
   const target = normalizeItemName(requiredItemName);
   if (!target) return true;
-  return inventory.some((item) => normalizeItemName(item.name) === target);
+  if (inventory.some((item) => normalizeItemName(item.name) === target)) {
+    return true;
+  }
+  if (!equippedGear) {
+    return false;
+  }
+  const equippedNames: string[] = [];
+  if (equippedGear.weapon) equippedNames.push(equippedGear.weapon);
+  if (equippedGear.armor) equippedNames.push(equippedGear.armor);
+  if (equippedGear.shield) equippedNames.push(equippedGear.shield);
+  if (equippedGear.hasBackpack) equippedNames.push('Рюкзак');
+  if (equippedGear.hasFlask) equippedNames.push('Фляга');
+  return equippedNames.some((name) => normalizeItemName(name) === target);
 }
 
 /**
- * Проверяет, доступна ли гиперссылка выбора для нажатия.
+ * Проверяет, открыта ли указанная улика или кодовое слово в памяти героя (Задача T078).
+ */
+export function hasClue(
+  clues: readonly string[] = [],
+  requiredClue: string,
+): boolean {
+  const target = normalizePhraseKey(requiredClue);
+  if (!target) return true;
+  return clues.some((clue) => normalizePhraseKey(clue) === target);
+}
+
+/**
+ * Проверяет, доступна ли гиперссылка выбора для нажатия (по золоту, предмету и улике).
  */
 export function canSelectChoice(
-  state: Pick<GameState, 'inventory' | 'hero'>,
+  state: Pick<GameState, 'inventory' | 'hero' | 'clues' | 'equippedGear'>,
   choice: ParagraphChoice,
 ): boolean {
+  if (
+    typeof choice.requiredGold === 'number' &&
+    Number.isFinite(choice.requiredGold) &&
+    choice.requiredGold > 0
+  ) {
+    if (state.hero.gold < choice.requiredGold) {
+      return false;
+    }
+  }
   if (choice.type === 'item_required' && choice.requiredItem) {
-    return hasInventoryItem(state.inventory, choice.requiredItem);
+    return hasInventoryItem(
+      state.inventory,
+      choice.requiredItem,
+      state.equippedGear,
+    );
+  }
+  if (choice.type === 'clue_required' && choice.requiredClue) {
+    return hasClue(state.clues ?? [], choice.requiredClue);
   }
   return true;
+}
+
+/**
+ * Определяет, должен ли вариант выбора отображаться игроку (скрывает hiddenWhenLocked до выполнения условия).
+ */
+export function isChoiceVisible(
+  state: Pick<GameState, 'inventory' | 'hero' | 'clues' | 'equippedGear'>,
+  choice: ParagraphChoice,
+): boolean {
+  if (!choice.hiddenWhenLocked) {
+    return true;
+  }
+  return canSelectChoice(state, choice);
+}
+
+/**
+ * Возвращает список вариантов выбора параграфа, видимых при текущем инвентаре, золоте и уликах героя.
+ */
+export function getVisibleParagraphChoices(
+  state: Pick<GameState, 'inventory' | 'hero' | 'clues' | 'equippedGear'>,
+  choices: readonly ParagraphChoice[],
+): readonly ParagraphChoice[] {
+  return choices.filter((choice) => isChoiceVisible(state, choice));
+}
+
+/**
+ * Расходует предметы из рюкзака (и при необходимости из слотов экипировки),
+ * привязанные непосредственно к выбранной ссылке (choice.consumedItems).
+ */
+export function applyChoiceItemConsumption(
+  state: GameState,
+  choice: Pick<ParagraphChoice, 'consumedItems'>,
+): GameState {
+  if (!choice.consumedItems || choice.consumedItems.length === 0) {
+    return state;
+  }
+  const baseGear = state.equippedGear ?? createDefaultEquippedGear();
+  const removalOutcome = applyItemRemovalToInventoryAndGear(
+    state.inventory,
+    baseGear,
+    choice.consumedItems,
+  );
+  const inventoryChanged =
+    removalOutcome.inventory.length !== state.inventory.length;
+  if (!inventoryChanged && !removalOutcome.gearChanged) {
+    return state;
+  }
+  return {
+    ...state,
+    inventory: removalOutcome.inventory,
+    equippedGear: state.equippedGear || removalOutcome.gearChanged
+      ? removalOutcome.equippedGear
+      : state.equippedGear,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Детерминированно списывает золото, привязанное непосредственно к выбранной ссылке (choice.consumedGold),
+ * с защитой от ухода баланса ниже нуля (Задача T124).
+ */
+export function applyChoiceGoldConsumption(
+  state: GameState,
+  choice: Pick<ParagraphChoice, 'consumedGold'>,
+): GameState {
+  if (
+    typeof choice.consumedGold !== 'number' ||
+    !Number.isFinite(choice.consumedGold) ||
+    choice.consumedGold <= 0
+  ) {
+    return state;
+  }
+  const cost = Math.round(choice.consumedGold);
+  const nextGold = Math.max(0, state.hero.gold - cost);
+  if (nextGold === state.hero.gold) {
+    return state;
+  }
+  return {
+    ...state,
+    hero: {
+      ...state.hero,
+      gold: nextGold,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Детерминированно присваивает итоговый книжный титул героя по итогам похода (Задача T079).
+ */
+export function resolveHeroEndingTitle(
+  state: Pick<
+    GameState,
+    | 'phase'
+    | 'hero'
+    | 'history'
+    | 'currentParagraph'
+    | 'clues'
+    | 'heroOrigin'
+    | 'adventureMetrics'
+  >,
+): HeroEndingTitleResult {
+  const visitedCount = state.history.length + (state.currentParagraph ? 1 : 0);
+  const metrics = state.adventureMetrics ?? createEmptyAdventureMetrics();
+  const cluesCount = state.clues?.length ?? 0;
+
+  const isDefeat =
+    state.currentParagraph?.isEnding === 'defeat' ||
+    state.hero.stamina.current <= 0 ||
+    state.phase === 'gameover';
+
+  if (isDefeat) {
+    if (visitedCount >= 40) {
+      return {
+        title: 'Павший у порога славы',
+        subtitle: 'До развязки оставалось лишь несколько страниц летописи.',
+        rank: 'fallen',
+      };
+    }
+    if (metrics.enemiesDefeated >= 4) {
+      return {
+        title: 'Несломленный воин, павший в бою',
+        subtitle: 'Ваша сталь сокрушила многих врагов, прежде чем судьба оборвала нить.',
+        rank: 'fallen',
+      };
+    }
+    return {
+      title: 'Пал в подземельях',
+      subtitle: 'Имена погибших смельчаков хранятся в старых рукописях.',
+      rank: 'fallen',
+    };
+  }
+
+  if (cluesCount >= 4 && metrics.checksPassed >= 5) {
+    return {
+      title: 'Хранитель древних тайн',
+      subtitle: 'Ни один шифр, ловушка и заговор не устояли перед вашим умом.',
+      rank: 'legend',
+    };
+  }
+
+  if (metrics.enemiesDefeated >= 6) {
+    return {
+      title: 'Покоритель цитадели',
+      subtitle: 'Хроника запомнит вашу отвагу в самых яростных схватках.',
+      rank: 'legend',
+    };
+  }
+
+  if (metrics.fleesCount === 0 && metrics.checksPassed >= 3) {
+    return {
+      title: 'Безупречный рыцарь судьбы',
+      subtitle: 'Вы ни разу не отступили перед лицом опасности.',
+      rank: 'hero',
+    };
+  }
+
+  if (state.heroOrigin === 'mage_apprentice' && metrics.scrollsUsed >= 2) {
+    return {
+      title: 'Магистр тайных свитков',
+      subtitle: 'Сила древних пергаментов привела вас к триумфу.',
+      rank: 'hero',
+    };
+  }
+
+  return {
+    title: 'Герой летописи',
+    subtitle: 'Поход завершён победой, а ваша книга займёт почётное место на полке.',
+    rank: 'survivor',
+  };
+}
+
+/**
+ * Формирует компактную сводку итогов приключения для экрана финала (Задача T079).
+ */
+export function buildEndingSummary(state: GameState): EndingSummary {
+  const metrics = state.adventureMetrics ?? createEmptyAdventureMetrics();
+  const keyFacts = state.chronicleMemory?.keyFacts ?? [];
+  const worldAnchors = state.chronicleMemory?.worldAnchors ?? [];
+  return {
+    visitedParagraphs: state.history.length + (state.currentParagraph ? 1 : 0),
+    enemiesDefeated: metrics.enemiesDefeated,
+    checksPassed: metrics.checksPassed,
+    scrollsUsed: metrics.scrollsUsed,
+    fleesCount: metrics.fleesCount,
+    cluesDiscovered: state.clues?.length ?? 0,
+    keyFactsCount: keyFacts.length,
+    keyFacts,
+    worldAnchorsUnlocked: worldAnchors.length,
+    heroTitle: resolveHeroEndingTitle(state),
+  };
 }
 
 // ============================================================================
@@ -2091,21 +3799,151 @@ export function saveAutosave(
   storage?: KeyValueStorage,
 ): void {
   const store = resolveStorage(storage);
-  const payload: GameState = {
+  // Проактивно удаляем тяжёлые inline data:image строки до записи в localStorage (T175),
+  // сохраняя статические пути /covers/... и /engravings/...
+  const payload = stripInlineImagesFromState({
     ...state,
     updatedAt: new Date().toISOString(),
-  };
+  });
   try {
     store.setItem(AUTOSAVE_STORAGE_KEY, JSON.stringify(payload));
   } catch {
-    // При переполнении квоты localStorage сохраняем облегчённую копию без тяжёлых data:image строк
-    const compactPayload = stripInlineImagesFromState(payload);
-    store.setItem(AUTOSAVE_STORAGE_KEY, JSON.stringify(compactPayload));
+    store.setItem(AUTOSAVE_STORAGE_KEY, JSON.stringify(payload));
   }
 }
 
 /**
- * Загрузка автосохранения из localStorage.
+ * Безопасная миграция старых сохранений и закладок без новых полей Спецификаций 007 и 011 (Задачи T078, T123).
+ */
+export function normalizeLoadedGameState(state: GameState): GameState {
+  const rawMemory = state.chronicleMemory;
+  const chronicleMemory: ChronicleMemory = {
+    worldAnchors: Array.isArray(rawMemory?.worldAnchors)
+      ? mergeUniqueStrings([], rawMemory.worldAnchors, MAX_WORLD_ANCHORS)
+      : [],
+    keyFacts: Array.isArray(rawMemory?.keyFacts)
+      ? mergeUniqueStrings([], rawMemory.keyFacts, MAX_CHRONICLE_KEY_FACTS)
+      : [],
+  };
+
+  const clues = Array.isArray(state.clues)
+    ? mergeUniqueStrings([], state.clues, MAX_CLUES)
+    : [];
+
+  const usedClues = Array.isArray(state.usedClues)
+    ? mergeUniqueStrings([], state.usedClues, MAX_CLUES * 4)
+    : [];
+
+  const heroOrigin: HeroOriginId =
+    state.heroOrigin && state.heroOrigin in HERO_ORIGINS
+      ? state.heroOrigin
+      : 'duelist';
+
+  const rawMetrics = state.adventureMetrics;
+  const adventureMetrics: AdventureMetrics = {
+    enemiesDefeated:
+      typeof rawMetrics?.enemiesDefeated === 'number' &&
+      Number.isFinite(rawMetrics.enemiesDefeated)
+        ? Math.max(0, Math.round(rawMetrics.enemiesDefeated))
+        : 0,
+    checksPassed:
+      typeof rawMetrics?.checksPassed === 'number' &&
+      Number.isFinite(rawMetrics.checksPassed)
+        ? Math.max(0, Math.round(rawMetrics.checksPassed))
+        : 0,
+    scrollsUsed:
+      typeof rawMetrics?.scrollsUsed === 'number' &&
+      Number.isFinite(rawMetrics.scrollsUsed)
+        ? Math.max(0, Math.round(rawMetrics.scrollsUsed))
+        : 0,
+    fleesCount:
+      typeof rawMetrics?.fleesCount === 'number' &&
+      Number.isFinite(rawMetrics.fleesCount)
+        ? Math.max(0, Math.round(rawMetrics.fleesCount))
+        : 0,
+  };
+
+  let equippedGear: HeroEquipmentSlots;
+  let migratedInventory: readonly InventoryItem[] = state.inventory;
+
+  if (state.equippedGear && typeof state.equippedGear === 'object') {
+    const rawGear = state.equippedGear;
+    equippedGear = {
+      weapon:
+        typeof rawGear.weapon === 'string' && rawGear.weapon.trim()
+          ? rawGear.weapon.trim()
+          : null,
+      armor:
+        typeof rawGear.armor === 'string' && rawGear.armor.trim()
+          ? rawGear.armor.trim()
+          : null,
+      shield:
+        typeof rawGear.shield === 'string' && rawGear.shield.trim()
+          ? rawGear.shield.trim()
+          : null,
+      hasBackpack: rawGear.hasBackpack !== false,
+      hasFlask: rawGear.hasFlask !== false,
+    };
+  } else {
+    let migratedGear: HeroEquipmentSlots = createDefaultEquippedGear();
+    const keptItems: InventoryItem[] = [];
+    for (const item of state.inventory) {
+      const trimmedName = item.name.trim();
+      const norm = normalizeItemName(trimmedName);
+      const slotCategory = classifyEquipmentSlotItem(trimmedName);
+      if (slotCategory === 'backpack') {
+        migratedGear = { ...migratedGear, hasBackpack: true };
+        continue;
+      }
+      if (slotCategory === 'flask') {
+        migratedGear = { ...migratedGear, hasFlask: true };
+        continue;
+      }
+      if (slotCategory === 'shield') {
+        migratedGear = { ...migratedGear, shield: trimmedName };
+        continue;
+      }
+      if (slotCategory === 'armor') {
+        if (!isStarterArmorName(norm)) {
+          migratedGear = { ...migratedGear, armor: trimmedName };
+        }
+        continue;
+      }
+      if (slotCategory === 'weapon') {
+        if (!isStarterWeaponName(norm)) {
+          migratedGear = { ...migratedGear, weapon: trimmedName };
+        }
+        continue;
+      }
+      keptItems.push(item);
+    }
+    equippedGear = migratedGear;
+    migratedInventory = keptItems;
+  }
+
+  return {
+    ...state,
+    inventory: migratedInventory,
+    equippedGear,
+    paragraphsSinceLastCombat:
+      typeof state.paragraphsSinceLastCombat === 'number' &&
+      Number.isFinite(state.paragraphsSinceLastCombat)
+        ? Math.max(0, Math.round(state.paragraphsSinceLastCombat))
+        : 0,
+    usedEngravingIds: Array.isArray(state.usedEngravingIds)
+      ? state.usedEngravingIds
+      : [],
+    chronicleMemory,
+    clues,
+    usedClues,
+    heroOrigin,
+    originAbilityUsed: Boolean(state.originAbilityUsed),
+    adventureMetrics,
+  };
+}
+
+/**
+ * Загрузка автосохранения из localStorage с миграцией старых форматов.
  */
 export function loadAutosave(storage?: KeyValueStorage): GameState | null {
   const store = resolveStorage(storage);
@@ -2113,11 +3951,13 @@ export function loadAutosave(storage?: KeyValueStorage): GameState | null {
   if (!raw) return null;
   try {
     const parsed: unknown = JSON.parse(raw);
-    return isValidGameState(parsed) ? parsed : null;
+    return isValidGameState(parsed) ? normalizeLoadedGameState(parsed) : null;
   } catch {
     return null;
   }
 }
+
+export const loadGameState = loadAutosave;
 
 /**
  * Очистка автосохранения.
@@ -2128,7 +3968,7 @@ export function clearAutosave(storage?: KeyValueStorage): void {
 }
 
 /**
- * Загрузка всех 3 слотов закладок.
+ * Загрузка всех 3 слотов закладок с безопасной миграцией старых состояний.
  */
 export function loadBookmarks(
   storage?: KeyValueStorage,
@@ -2148,13 +3988,110 @@ export function loadBookmarks(
         typeof item === 'object' &&
         isValidGameState((item as Record<string, unknown>).state)
       ) {
-        return item as BookmarkSlot;
+        const slot = item as BookmarkSlot;
+        return {
+          ...slot,
+          state: normalizeLoadedGameState(slot.state),
+        };
       }
       return null;
     });
   } catch {
     return emptySlots;
   }
+}
+
+export interface GameStateStatusBadge {
+  readonly kind: 'combat' | 'victory' | 'defeat' | 'reading';
+  readonly label: string;
+}
+
+/**
+ * Краткий типографский статус состояния партии (для карточки автозакладки и лент).
+ */
+export function getGameStateStatusBadge(state: GameState): GameStateStatusBadge {
+  if (state.currentParagraph?.isEnding === 'victory') {
+    return { kind: 'victory', label: 'Победа' };
+  }
+  if (
+    state.phase === 'gameover' ||
+    state.hero.stamina.current <= 0 ||
+    state.currentParagraph?.isEnding === 'defeat'
+  ) {
+    return { kind: 'defeat', label: 'Поражение' };
+  }
+  if (state.phase === 'combat' && state.combat?.status === 'ongoing') {
+    return { kind: 'combat', label: 'Схватка' };
+  }
+  return { kind: 'reading', label: 'В пути' };
+}
+
+/**
+ * Формирует осмысленную заметку на полях по умолчанию без дублирования названия книги и номера §.
+ */
+export function buildDefaultBookmarkNote(state: GameState): string {
+  const bookTitle = deriveBookTitleFromTheme(state.questPassport.title)
+    .trim()
+    .toLowerCase();
+  const rawParagraphTitle = state.currentParagraph?.title
+    ?.replace(/^§\s*\d+\s*[·—–:-]*\s*/i, '')
+    .trim();
+
+  if (
+    rawParagraphTitle &&
+    rawParagraphTitle.toLowerCase() !== bookTitle &&
+    rawParagraphTitle.length >= 3
+  ) {
+    return rawParagraphTitle;
+  }
+
+  const visitedCount = state.history.length + (state.currentParagraph ? 1 : 0);
+  const actInfo = resolveStoryAct(Math.max(1, visitedCount));
+  return `Акт ${actInfo.roman} · шаг ${Math.max(1, visitedCount)}`;
+}
+
+/**
+ * Проверяет, совпадает ли текущее состояние (параграф, глубина похода и ключевые параметры) с вложенной лентой.
+ */
+export function isStateMatchingBookmark(
+  state: GameState | null,
+  slot: BookmarkSlot | null,
+): boolean {
+  const cur = state?.currentParagraph;
+  const slotState = slot?.state;
+  const slotCur = slotState?.currentParagraph;
+  if (!cur || !slotState || !slotCur) {
+    return false;
+  }
+  return (
+    state.questPassport.id === slotState.questPassport.id &&
+    cur.number === slotCur.number &&
+    state.history.length === slotState.history.length &&
+    state.hero.stamina.current === slotState.hero.stamina.current &&
+    state.hero.gold === slotState.hero.gold &&
+    (state.clues?.length ?? 0) === (slotState.clues?.length ?? 0) &&
+    state.phase === slotState.phase
+  );
+}
+
+/**
+ * Проверяет, есть ли прогресс чтения/боя, который ещё не сохранён ни в одну из 3 ручных лент.
+ */
+export function hasUnsavedReadingProgress(
+  state: GameState | null,
+  bookmarks: ReadonlyArray<BookmarkSlot | null>,
+): boolean {
+  if (!state?.currentParagraph) {
+    return false;
+  }
+  if (bookmarks.some((slot) => isStateMatchingBookmark(state, slot))) {
+    return false;
+  }
+  return (
+    state.history.length > 0 ||
+    state.phase === 'combat' ||
+    (state.clues?.length ?? 0) > 0
+  );
 }
 
 /**
@@ -2172,7 +4109,7 @@ export function saveBookmarkSlot(
   const store = resolveStorage(storage);
   const currentSlots = [...loadBookmarks(store)];
   const paragraphNumber = state.currentParagraph?.number ?? 1;
-  const trimmedTitle = title.trim() || `Закладка § ${paragraphNumber}`;
+  const trimmedTitle = title.trim() || buildDefaultBookmarkNote(state);
   const nowIso = new Date().toISOString();
 
   const slot: BookmarkSlot = {
@@ -2181,17 +4118,16 @@ export function saveBookmarkSlot(
     savedAt: nowIso,
     paragraphNumber,
     questTitle: state.questPassport.title,
-    state: {
+    state: stripInlineImagesFromState({
       ...state,
       updatedAt: nowIso,
-    },
+    }),
   };
 
   currentSlots[slotIndex] = slot;
   try {
     store.setItem(BOOKMARKS_STORAGE_KEY, JSON.stringify(currentSlots));
   } catch {
-    // При переполнении квоты очищаем тяжёлые inline base64-иллюстрации во всех слотах
     const compactSlots = currentSlots.map((s) =>
       s
         ? {
@@ -2203,6 +4139,32 @@ export function saveBookmarkSlot(
     store.setItem(BOOKMARKS_STORAGE_KEY, JSON.stringify(compactSlots));
     return compactSlots;
   }
+  return currentSlots;
+}
+
+/**
+ * Обновление «заметки на полях» у уже вложенной закладки без перезаписи её игрового состояния.
+ */
+export function updateBookmarkSlotTitle(
+  slotIndex: BookmarkSlotIndex,
+  title: string,
+  storage?: KeyValueStorage,
+): ReadonlyArray<BookmarkSlot | null> {
+  if (slotIndex < 0 || slotIndex >= MAX_BOOKMARK_SLOTS) {
+    throw new RangeError(`Недопустимый индекс слота закладки: ${slotIndex}`);
+  }
+  const store = resolveStorage(storage);
+  const currentSlots = [...loadBookmarks(store)];
+  const existing = currentSlots[slotIndex];
+  if (!existing) {
+    return currentSlots;
+  }
+  const nextTitle = title.trim() || buildDefaultBookmarkNote(existing.state);
+  currentSlots[slotIndex] = {
+    ...existing,
+    title: nextTitle,
+  };
+  store.setItem(BOOKMARKS_STORAGE_KEY, JSON.stringify(currentSlots));
   return currentSlots;
 }
 
@@ -2264,10 +4226,10 @@ export function parseImportedSaveJson(rawJson: string): GameState {
   if (parsed && typeof parsed === 'object') {
     const obj = parsed as Record<string, unknown>;
     if (obj.format === 'kniga-igra-save-v1' && isValidGameState(obj.state)) {
-      return obj.state;
+      return normalizeLoadedGameState(obj.state);
     }
     if (isValidGameState(obj)) {
-      return obj;
+      return normalizeLoadedGameState(obj);
     }
   }
 

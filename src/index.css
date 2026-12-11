@@ -1,13 +1,173 @@
 @import "tailwindcss";
 
+/* Офлайн-шрифты для автономной работы на E-Ink и в Android APK */
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url(/fonts/jetbrains-mono-400-normal-cyrillic-ext-1.woff2) format('woff2');
+  unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url(/fonts/jetbrains-mono-400-normal-cyrillic-2.woff2) format('woff2');
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url(/fonts/jetbrains-mono-400-normal-latin-ext-3.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url(/fonts/jetbrains-mono-400-normal-latin-4.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Oswald';
+  font-style: normal;
+  font-weight: 500 700;
+  font-display: swap;
+  src: url(/fonts/oswald-500-normal-cyrillic-ext-5.woff2) format('woff2');
+  unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+@font-face {
+  font-family: 'Oswald';
+  font-style: normal;
+  font-weight: 500 700;
+  font-display: swap;
+  src: url(/fonts/oswald-500-normal-cyrillic-6.woff2) format('woff2');
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: 'Oswald';
+  font-style: normal;
+  font-weight: 500 700;
+  font-display: swap;
+  src: url(/fonts/oswald-500-normal-latin-ext-7.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Oswald';
+  font-style: normal;
+  font-weight: 500 700;
+  font-display: swap;
+  src: url(/fonts/oswald-500-normal-latin-8.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'PT Serif';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/fonts/pt-serif-400-italic-cyrillic-ext-9.woff2) format('woff2');
+  unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+@font-face {
+  font-family: 'PT Serif';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/fonts/pt-serif-400-italic-cyrillic-10.woff2) format('woff2');
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: 'PT Serif';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/fonts/pt-serif-400-italic-latin-ext-11.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'PT Serif';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/fonts/pt-serif-400-italic-latin-12.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'PT Serif';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/fonts/pt-serif-400-normal-cyrillic-ext-13.woff2) format('woff2');
+  unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+@font-face {
+  font-family: 'PT Serif';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/fonts/pt-serif-400-normal-cyrillic-14.woff2) format('woff2');
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: 'PT Serif';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/fonts/pt-serif-400-normal-latin-ext-15.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'PT Serif';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/fonts/pt-serif-400-normal-latin-16.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'PT Serif';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url(/fonts/pt-serif-700-normal-cyrillic-ext-17.woff2) format('woff2');
+  unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
+}
+@font-face {
+  font-family: 'PT Serif';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url(/fonts/pt-serif-700-normal-cyrillic-18.woff2) format('woff2');
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: 'PT Serif';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url(/fonts/pt-serif-700-normal-latin-ext-19.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'PT Serif';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url(/fonts/pt-serif-700-normal-latin-20.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 @theme {
   --font-serif: "PT Serif", Georgia, "Times New Roman", serif;
   --font-display: "Oswald", "Arial Narrow", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   --font-sans: "PT Serif", Georgia, serif;
 
-  /* Откалиброванная 4-ступенчатая шкала чистого нейтрального серого
-     для 6" E Ink Carta 1300 (ONYX BOOX Darwin X, SNOW Field) */
   --color-paper: #FFFFFF;
   --color-sheet: #F2F2F2;
   --color-divider: #D9D9D9;
@@ -29,11 +189,8 @@
   --ink-muted: #404040;
 }
 
-/* Глобальная защита от E-Ink Ghosting на ONYX BOOX Darwin X (Carta 1300 + SNOW Field):
-   все переходы, анимации, тени и размытия отключены (0ms, отрисовка за 1 кадр). */
-*,
-*::before,
-*::after {
+/* Глобальное отключение анимаций, переходов и теней для защиты от E-Ink Ghosting */
+*, *::before, *::after {
   transition-duration: 0ms !important;
   transition-delay: 0ms !important;
   animation-duration: 0ms !important;
@@ -48,77 +205,82 @@
 @layer base {
   html {
     font-family: var(--font-serif);
-    background-color: #FFFFFF;
-    color: #000000;
+    background-color: var(--paper-bg);
+    color: var(--ink-primary);
     color-scheme: light;
-    -webkit-text-size-adjust: 100%;
   }
 
   body {
-    background-color: #FFFFFF;
-    background-image: none;
-    color: #000000;
+    background-color: var(--paper-bg);
+    color: var(--ink-primary);
     min-height: 100vh;
+    min-height: 100dvh;
   }
 }
 
-/* Основной книжный лист: чистый белый #FFFFFF без шума и градиентов */
-.book-paper {
-  background-color: #FFFFFF;
-  background-image: none;
-  color: #000000;
+@layer components {
+  /* Каскадный контейнер высоты экрана для Android 9–11 WebView (< Chromium 108) и современных браузеров */
+  .min-h-eink-screen {
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+
+  /* Чистый белый бумажный фон для E-Ink без зернистости */
+  .book-paper {
+    background-color: var(--paper-bg);
+    color: var(--ink-primary);
+  }
+
+  /* Светло-серая врезка / карточка для E-Ink */
+  .book-sheet {
+    background-color: var(--sheet-bg);
+    color: var(--ink-primary);
+  }
+
+  /* Буквица первого абзаца: строгая чёрная заглавная буква высотой в 3 строки */
+  .book-dropcap::first-letter {
+    float: left;
+    font-family: var(--font-serif);
+    font-weight: 700;
+    font-size: 3.35rem;
+    line-height: 0.84;
+    padding-top: 0.14rem;
+    padding-right: 0.55rem;
+    padding-bottom: 0.08rem;
+    color: #000000;
+  }
+
+  /* Двойные чёрные типографские рамки */
+  .book-frame-double,
+  .book-frame-wax,
+  .book-frame-stamp {
+    border: 4px double #000000;
+  }
+
+  /* Чёткая горизонтальная линейка */
+  .book-rule-top {
+    border-top: 1px solid #000000;
+  }
+
+  .book-rule-bottom {
+    border-bottom: 1px solid #000000;
+  }
 }
 
-/* Второстепенная плашка / карточка: светлый нейтральный серый #F2F2F2 */
-.book-sheet {
-  background-color: #F2F2F2;
-  background-image: none;
-  color: #000000;
-}
-
-/* Буквица первого абзаца: глубокая чёрная заглавная буква высотой в 3 строки */
-.book-dropcap::first-letter {
-  float: left;
-  font-family: var(--font-serif);
-  font-weight: 700;
-  font-size: 3.35rem;
-  line-height: 0.82;
-  padding-top: 0.14rem;
-  padding-right: 0.55rem;
-  padding-bottom: 0.08rem;
-  color: #000000;
-}
-
-/* Чёткие высококонтрастные двойные типографские рамки без теней */
-.book-frame-double,
-.book-frame-wax,
-.book-frame-stamp {
-  border: 4px double #000000;
-}
-
-/* Чёткие разделительные линии Carta 1300 */
-.book-rule-top {
-  border-top: 2px solid #000000;
-}
-
-.book-rule-bottom {
-  border-bottom: 2px solid #000000;
-}
-
-/* Лёгкое типографское выделение варианта выбора при фокусировке правой физической кнопкой в конце параграфа */
+/* Выделение кнопки выбора, сфокусированной боковой аппаратной кнопкой ридера */
 button[data-eink-hardware-focused="true"] {
   background-color: #EAEAEA !important;
-  color: #000000 !important;
   border: 4px double #000000 !important;
-  outline: 2px solid #000000;
-  outline-offset: 2px;
+  outline: 2px solid #000000 !important;
+  outline-offset: 2px !important;
+  color: #000000 !important;
 }
 
 button[data-eink-hardware-focused="true"] * {
   color: #000000 !important;
 }
 
-/* Скрытие полосы прокрутки для карусели карточек книг */
+/* Скрытие полосы прокрутки */
 .scrollbar-none {
   -ms-overflow-style: none;
   scrollbar-width: none;
@@ -128,7 +290,13 @@ button[data-eink-hardware-focused="true"] * {
   display: none;
 }
 
-/* Безопасный нижний отступ */
+/* Безопасный нижний отступ для системной панели Android / WebView */
 .pb-safe-bottom {
-  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
 }
+
+.pb-mobile-sticky-reserve,
+.pb-eink-cta-reserve {
+  padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
+}
+

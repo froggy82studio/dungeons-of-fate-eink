@@ -18,16 +18,60 @@ export interface HeroStats {
   readonly provisions: number;  // Провизия (+4 Выносливости вне боя)
 }
 
+export interface InventoryItemModifiers {
+  readonly attackBonus?: number;
+  readonly armorBonus?: number;
+  readonly luckThresholdBonus?: number;
+}
+
 export interface InventoryItem {
   readonly id: string;
   readonly name: string;
   readonly description?: string;
   readonly isQuestItem?: boolean;
+  readonly modifiers?: InventoryItemModifiers;
+}
+
+export type HeroOriginId =
+  | 'pathfinder'
+  | 'duelist'
+  | 'lucky_rogue'
+  | 'mage_apprentice';
+
+export interface HeroOriginDefinition {
+  readonly id: HeroOriginId;
+  readonly title: string;
+  readonly shortLabel: string;
+  readonly description: string;
+  readonly bonusSummary: string;
+  readonly extraProvisions: number;
+  readonly skillCheckBonus: number;
+  readonly firstRoundAttackBonus: number;
+  readonly hasRerollAbility: boolean;
+  readonly startsWithRandomScroll: boolean;
+}
+
+export interface ChronicleMemory {
+  readonly worldAnchors: readonly string[];
+  readonly keyFacts: readonly string[];
+}
+
+export interface AdventureMetrics {
+  readonly enemiesDefeated: number;
+  readonly checksPassed: number;
+  readonly scrollsUsed: number;
+  readonly fleesCount: number;
+}
+
+export interface LoreNote {
+  readonly title?: string;
+  readonly text: string;
 }
 
 export type ChoiceType =
   | 'normal'
   | 'item_required'
+  | 'clue_required'
   | 'luck_check'
   | 'skill_check'
   | 'combat';
@@ -39,7 +83,21 @@ export interface ParagraphChoice {
   readonly failureTargetParagraph?: number;
   readonly type: ChoiceType;
   readonly requiredItem?: string;
+  readonly requiredClue?: string;
+  readonly hiddenWhenLocked?: boolean;
+  readonly consumedItems?: readonly string[];
+  readonly requiredGold?: number;
+  readonly consumedGold?: number;
 }
+
+export type EnemyTrait =
+  | 'armored'
+  | 'heavy_strike'
+  | 'regenerating'
+  | 'fire_vulnerable'
+  | 'ambusher'
+  | 'cowardly'
+  | 'frenzied';
 
 export interface Enemy {
   readonly id: string;
@@ -48,6 +106,10 @@ export interface Enemy {
   readonly stamina: number;
   readonly maxStamina: number;
   readonly description?: string;
+  readonly trait?: EnemyTrait;
+  readonly weaknessClue?: string;
+  readonly canFlee?: boolean;
+  readonly fleeTargetParagraph?: number;
 }
 
 export type StoryActId = 1 | 2 | 3 | 4 | 5;
@@ -82,19 +144,29 @@ export interface ParagraphEffects {
   readonly provisionsDelta?: number;
   readonly itemsAdded?: readonly string[];
   readonly itemsRemoved?: readonly string[];
+  readonly cluesAdded?: readonly string[];
+  readonly cluesRemoved?: readonly string[];
+  readonly worldAnchorsAdded?: readonly string[];
+  readonly chronicleFactsAdded?: readonly string[];
 }
 
 export type EndingType = 'victory' | 'defeat' | null;
+
+export type EndingCause = 'victory' | 'trap' | 'defeat' | 'combat_defeat';
+
+export type OutcomeEngravingKind = 'trap' | 'combat_defeat' | 'story_defeat' | 'victory';
 
 export interface StoryParagraph {
   readonly number: number;
   readonly title?: string;
   readonly content: readonly string[];
+  readonly loreNote?: LoreNote;
   readonly effects?: ParagraphEffects;
   readonly enemy?: Enemy;
   readonly victoryTargetParagraph?: number;
   readonly choices: readonly ParagraphChoice[];
   readonly isEnding?: EndingType;
+  readonly endingCause?: EndingCause;
   readonly illustrationPrompt?: string;
   readonly isMajorEvent?: boolean;
   readonly illustrationUrl?: string;
@@ -111,13 +183,15 @@ export interface CombatRoundResult {
   readonly outcome: CombatRoundOutcome;
   readonly heroDamageTaken: number;
   readonly enemyDamageTaken: number;
+  readonly enemyRegenerated?: number;
   readonly luckTested?: boolean;
   readonly luckSuccess?: boolean;
   readonly scrollUsed?: string;
+  readonly adaptationTriggered?: boolean;
   readonly summary: string;
 }
 
-export type CombatStatus = 'ongoing' | 'victory' | 'defeat';
+export type CombatStatus = 'ongoing' | 'victory' | 'defeat' | 'fled';
 
 export interface CombatState {
   readonly enemy: Enemy;
@@ -126,6 +200,9 @@ export interface CombatState {
   readonly canTestLuckThisRound: boolean;
   readonly status: CombatStatus;
   readonly victoryTargetParagraph: number;
+  readonly adaptationBonus?: number;
+  readonly lostRoundsCount?: number;
+  readonly enemySurrendered?: boolean;
 }
 
 export interface DiceLogEntry {
@@ -140,6 +217,7 @@ export interface DiceLogEntry {
 
 export interface QuestPassport {
   readonly id: string;
+  readonly offlineBookId?: string;
   readonly title: string;
   readonly premise: string;
   readonly coverImageUrl?: string;
@@ -175,11 +253,20 @@ export interface BuiltinParagraphEngraving {
   readonly keywords: readonly string[];
 }
 
+export interface HeroEquipmentSlots {
+  readonly weapon: string | null;
+  readonly armor: string | null;
+  readonly shield: string | null;
+  readonly hasBackpack: boolean;
+  readonly hasFlask: boolean;
+}
+
 export interface GameState {
   readonly phase: GamePhase;
   readonly questPassport: QuestPassport;
   readonly hero: HeroStats;
   readonly inventory: readonly InventoryItem[];
+  readonly equippedGear?: HeroEquipmentSlots;
   readonly currentParagraph: StoryParagraph | null;
   readonly history: readonly HistoryEntry[];
   readonly combat: CombatState | null;
@@ -189,6 +276,12 @@ export interface GameState {
   readonly currentAct?: StoryActId;
   readonly paragraphsSinceLastCombat: number;
   readonly usedEngravingIds?: readonly string[];
+  readonly chronicleMemory?: ChronicleMemory;
+  readonly clues?: readonly string[];
+  readonly usedClues?: readonly string[];
+  readonly heroOrigin?: HeroOriginId;
+  readonly originAbilityUsed?: boolean;
+  readonly adventureMetrics?: AdventureMetrics;
   readonly updatedAt: string;
 }
 
@@ -206,6 +299,8 @@ export interface BookmarkSlot {
 export interface InitialHeroRollDetails {
   readonly hero: HeroStats;
   readonly inventory: readonly InventoryItem[];
+  readonly equippedGear?: HeroEquipmentSlots;
+  readonly origin: HeroOriginId;
   readonly rolls: {
     readonly skillDie: number;
     readonly staminaDice: readonly [number, number];
@@ -224,10 +319,132 @@ export interface CombatResolutionOutcome {
   readonly roundResult: CombatRoundResult;
 }
 
+export interface EquipmentBonuses {
+  readonly attackBonus: number;
+  readonly armorBonus: number;
+  readonly luckThresholdBonus: number;
+}
+
+export interface HeroEndingTitleResult {
+  readonly title: string;
+  readonly subtitle: string;
+  readonly rank: 'legend' | 'hero' | 'survivor' | 'fallen';
+}
+
+export interface EndingSummary {
+  readonly visitedParagraphs: number;
+  readonly enemiesDefeated: number;
+  readonly checksPassed: number;
+  readonly scrollsUsed: number;
+  readonly fleesCount: number;
+  readonly cluesDiscovered: number;
+  readonly keyFactsCount: number;
+  readonly keyFacts: readonly string[];
+  readonly worldAnchorsUnlocked: number;
+  readonly heroTitle: HeroEndingTitleResult;
+}
+
 export interface KeyValueStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
+}
+
+export interface OfflineBookMetadata {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly synopsis: string;
+  readonly coverImage: string;
+  readonly handsCoverImage?: string;
+  readonly outcomeEngravingTheme?: 'classic' | 'maritime';
+  readonly paragraphsCount: number;
+  readonly estimatedSteps: string;
+}
+
+export interface OfflineBookDefinition extends OfflineBookMetadata {
+  readonly paragraphsMap: Readonly<Record<number, StoryParagraph>>;
+}
+
+export interface OfflineBookValidationOptions {
+  readonly minParagraphs?: number;
+  readonly maxParagraphs?: number;
+  readonly minParagraphNumber?: number;
+  readonly maxParagraphNumber?: number;
+  readonly minStepsToEnding?: number;
+  readonly maxStepsToEnding?: number;
+  readonly minVictoryEndings?: number;
+  readonly minDefeatEndings?: number;
+  readonly minTrapEndings?: number;
+  readonly maxTrapEndings?: number;
+  readonly minCombats?: number;
+  readonly minLoreNotes?: number;
+  readonly minClues?: number;
+  readonly maxClues?: number;
+  readonly maxRequiredCluesForVictory?: number;
+  readonly maxStartWorldAnchors?: number;
+  readonly minAct1WorldAnchors?: number;
+  readonly minAct1AnchorStep?: number;
+  readonly maxAct1AnchorStep?: number;
+  readonly minDelayedWorldAnchors?: number;
+  readonly minDelayedAnchorStep?: number;
+  readonly minItemChoices?: number;
+  readonly maxItemChoices?: number;
+  readonly minItemConsumptions?: number;
+  readonly maxEnemySkill?: number;
+  readonly maxEnemyStamina?: number;
+  readonly enforceLiteraryVolume?: boolean;
+  readonly minParagraphLength?: number;
+  readonly minParagraphBlocks?: number;
+  readonly minAvgParagraphLength?: number;
+  readonly minEndingLength?: number;
+}
+
+export interface OfflineBookValidationReport {
+  readonly bookId: string;
+  readonly valid: boolean;
+  readonly errors: readonly string[];
+  readonly warnings: readonly string[];
+  readonly stats: {
+    readonly paragraphsCount: number;
+    readonly reachableCount: number;
+    readonly unreachableParagraphs: readonly number[];
+    readonly brokenTargets: readonly string[];
+    readonly deadEndParagraphs: readonly number[];
+    readonly victoryEndings: readonly number[];
+    readonly defeatEndings: readonly number[];
+    readonly trapEndings: readonly number[];
+    readonly culminationDefeatEndings: readonly number[];
+    readonly culminationDepthRange: { readonly min: number; readonly max: number } | null;
+    readonly totalCombats: number;
+    readonly coveredEnemyTraits: readonly EnemyTrait[];
+    readonly missingEnemyTraits: readonly EnemyTrait[];
+    readonly totalUniqueCluesAdded: number;
+    readonly maxRequiredCluesToVictory: number;
+    readonly unobtainableRequiredClues: readonly string[];
+    readonly unobtainableEnemyWeaknessClues: readonly string[];
+    readonly unbalancedEnemies: readonly string[];
+    readonly totalItemChoices: number;
+    readonly totalItemConsumptions: number;
+    readonly unobtainableRequiredItems: readonly string[];
+    readonly paragraphsWithoutOpenChoice: readonly number[];
+    readonly totalGoldChoices: number;
+    readonly unaffordableGoldChoices: readonly string[];
+    readonly inconsistentGoldPricing: readonly string[];
+    readonly paragraphsWithoutFreeChoice: readonly number[];
+    readonly totalLoreNotes: number;
+    readonly externalIllustrationUrls: readonly string[];
+    readonly missingOutcomeEngravings: readonly string[];
+    readonly startWorldAnchorsCount: number;
+    readonly act1WorldAnchorsCount: number;
+    readonly delayedWorldAnchorsCount: number;
+    readonly totalUniqueWorldAnchors: number;
+    readonly minParagraphLength: number;
+    readonly avgParagraphLength: number;
+    readonly minEndingLength: number;
+    readonly shortParagraphsCount: number;
+    readonly shortParagraphSamples: readonly string[];
+  };
 }
 
 declare global {

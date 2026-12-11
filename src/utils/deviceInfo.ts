@@ -1,165 +1,200 @@
-import type { DeviceInfo } from '@capacitor/device';
+/**
+ * Автоопределение модели E-Ink устройства (Задача T170).
+ * Использует @capacitor/device в Android APK и безопасный fallback через
+ * User-Agent Client Hints / navigator.userAgent в браузере и WebView.
+ */
 
-export const EINK_EDITION_BASE_LABEL = 'E-Ink Edition';
+import { Capacitor } from '@capacitor/core';
+import { Device } from '@capacitor/device';
 
-const IGNORED_GENERIC_VALUES = new Set([
+const GENERIC_DEVICE_TOKENS = new Set([
   '',
-  'unknown',
-  'n/a',
-  'na',
-  'none',
-  'null',
-  'undefined',
   'k',
+  'unknown',
   'android',
   'web',
   'localhost',
-]);
-
-const IGNORED_WEB_OS_MODELS = new Set([
   'macintosh',
-  'macintel',
   'windows',
-  'win32',
-  'win64',
   'linux',
-  'linux x86_64',
-  'linux aarch64',
-  'linux armv7l',
-  'linux armv8l',
   'chromeos',
-  'cros',
-  'x11',
+  'x86_64',
+  'aarch64',
+  'armv7l',
+  'arm64',
+  'safari',
+  'chrome',
+  'mozilla',
+  'webkit',
+  'generic',
+  'mobile',
+  'wv',
 ]);
 
-function normalizeDeviceToken(value?: string | null): string {
-  if (typeof value !== 'string') return '';
-  const trimmed = value.replace(/\s+/g, ' ').trim();
-  if (!trimmed) return '';
-  if (IGNORED_GENERIC_VALUES.has(trimmed.toLowerCase())) {
-    return '';
-  }
-  return trimmed;
+export function isGenericDeviceToken(value: unknown): boolean {
+  if (typeof value !== 'string') return true;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return true;
+  return GENERIC_DEVICE_TOKENS.has(trimmed.toLowerCase());
 }
 
 /**
- * Форматирует наименование модели устройства из ресурсов Android/Capacitor
- * без дублирования производителя (например: `ONYX` + `Darwin X` -> `ONYX Darwin X`,
- * а `ONYX` + `ONYX BOOX Darwin X` -> `ONYX BOOX Darwin X`).
+ * Объединяет производителя и модель устройства без дублирования бренда.
+ * Например: ("ONYX", "Darwin X") -> "ONYX Darwin X",
+ *           ("ONYX", "ONYX BOOX Darwin X") -> "ONYX BOOX Darwin X".
  */
-export function formatDeviceModelName(info: {
-  manufacturer?: string | null;
-  model?: string | null;
-  platform?: string | null;
-}): string | null {
-  const rawModel = normalizeDeviceToken(info.model);
-  if (!rawModel) return null;
+export function formatDeviceModelName(
+  manufacturer?: string | null,
+  model?: string | null,
+): string | null {
+  const cleanManufacturer = !isGenericDeviceToken(manufacturer)
+    ? String(manufacturer).trim().replace(/\s+/g, ' ')
+    : '';
+  const cleanModel = !isGenericDeviceToken(model)
+    ? String(model).trim().replace(/\s+/g, ' ')
+    : '';
 
-  const isWebPlatform = info.platform === 'web';
-  if (isWebPlatform && IGNORED_WEB_OS_MODELS.has(rawModel.toLowerCase())) {
+  if (!cleanManufacturer && !cleanModel) {
+    return null;
+  }
+  if (!cleanManufacturer) {
+    return cleanModel;
+  }
+  if (!cleanModel) {
+    return cleanManufacturer;
+  }
+
+  const lowerManufacturer = cleanManufacturer.toLowerCase();
+  const lowerModel = cleanModel.toLowerCase();
+
+  if (
+    lowerModel === lowerManufacturer ||
+    lowerModel.startsWith(`${lowerManufacturer} `) ||
+    lowerModel.includes(lowerManufacturer)
+  ) {
+    return cleanModel;
+  }
+
+  return `${cleanManufacturer} ${cleanModel}`;
+}
+
+/**
+ * Извлекает модель Android-устройства из строки User-Agent (например, ONYX BOOX, PocketBook, Meebook).
+ */
+export function parseDeviceModelFromUserAgent(userAgent: string): string | null {
+  if (typeof userAgent !== 'string' || userAgent.trim().length === 0) {
     return null;
   }
 
-  const rawManufacturer = isWebPlatform ? '' : normalizeDeviceToken(info.manufacturer);
-  if (!rawManufacturer) {
-    return rawModel;
-  }
+  const androidMatch = userAgent.match(
+    /Android\s+[^;)]+;\s*(?:[a-z]{2}(?:-[A-Z]{2})?;\s*)?([^;)]+?)(?:\s+Build\/|;|\))/i,
+  );
 
-  const modelLower = rawModel.toLowerCase();
-  const manufacturerLower = rawManufacturer.toLowerCase();
-  if (modelLower === manufacturerLower || modelLower.includes(manufacturerLower)) {
-    return rawModel;
-  }
-
-  return `${rawManufacturer} ${rawModel}`;
-}
-
-/**
- * Извлекает модель Android-устройства из User-Agent, если приложение открыто
- * в браузере или WebView без нативного плагина.
- */
-export function parseAndroidModelFromUserAgent(userAgent?: string | null): string | null {
-  if (typeof userAgent !== 'string' || !userAgent.trim()) return null;
-  const androidMatch = userAgent.match(/Android\s+[^;)]+;\s*([^;)]+?)(?:\s+Build\/|;|\))/i);
-  if (!androidMatch) return null;
-
-  const candidate = normalizeDeviceToken(androidMatch[1]);
-  if (!candidate) return null;
-  if (/^(mobile|tablet|wv|linux)$/i.test(candidate)) return null;
-
-  return candidate;
-}
-
-/**
- * Формирует строку для верхней шапки титульного листа:
- * `"E-Ink Edition · <Модель устройства>"` или `"E-Ink Edition"`, если модель не определена.
- */
-export function formatEinkEditionHeader(deviceModel?: string | null): string {
-  const cleanModel = normalizeDeviceToken(deviceModel);
-  if (!cleanModel) {
-    return EINK_EDITION_BASE_LABEL;
-  }
-  return `${EINK_EDITION_BASE_LABEL} · ${cleanModel}`;
-}
-
-export interface DetectDeviceDeps {
-  getDeviceInfo?: () => Promise<Partial<DeviceInfo>>;
-  getHighEntropyModel?: () => Promise<string | undefined>;
-  userAgent?: string;
-}
-
-/**
- * Читает наименование модели устройства из нативных ресурсов Android через `@capacitor/device`
- * (с аккуратным fallback через User-Agent / Client Hints при запуске в WebView/браузере).
- */
-export async function detectEinkDeviceModel(deps?: DetectDeviceDeps): Promise<string | null> {
-  // 1. Нативный Capacitor Device API (Android APK: android.os.Build.MANUFACTURER + MODEL)
-  try {
-    const info = deps?.getDeviceInfo
-      ? await deps.getDeviceInfo()
-      : await (await import('@capacitor/device')).Device.getInfo();
-
-    const formatted = formatDeviceModelName({
-      manufacturer: info?.manufacturer,
-      model: info?.model,
-      platform: info?.platform,
-    });
-    if (formatted) {
-      return formatted;
+  if (androidMatch && androidMatch[1]) {
+    const candidate = androidMatch[1]
+      .replace(/\bwv\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!isGenericDeviceToken(candidate)) {
+      return candidate;
     }
-  } catch {
-    // Продолжаем к fallback, если нативный плагин недоступен в текущей среде
   }
 
-  // 2. Client Hints API (актуальный Chromium / Android WebView)
-  try {
-    let hintModel: string | undefined;
-    if (deps?.getHighEntropyModel) {
-      hintModel = await deps.getHighEntropyModel();
-    } else if (typeof navigator !== 'undefined') {
-      const navWithUAData = navigator as Navigator & {
+  const ereaderMatch = userAgent.match(
+    /\b((?:ONYX\s+)?BOOX[^;)/]*|PocketBook[^;)/]*|Meebook[^;)/]*|Bigme[^;)/]*|Kindle[^;)/]*|Kobo[^;)/]*)\b/i,
+  );
+  if (ereaderMatch && ereaderMatch[1]) {
+    const candidate = ereaderMatch[1].replace(/\s+/g, ' ').trim();
+    if (!isGenericDeviceToken(candidate)) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+export interface DetectDeviceModelOptions {
+  readonly isNativePlatform?: boolean;
+  readonly getDeviceInfo?: () => Promise<{
+    readonly manufacturer?: string;
+    readonly model?: string;
+    readonly platform?: string;
+  }>;
+  readonly getHighEntropyModel?: () => Promise<string | undefined>;
+  readonly userAgent?: string;
+}
+
+/**
+ * Асинхронно определяет модель устройства в Capacitor APK или браузере/WebView.
+ */
+export async function detectEinkDeviceModel(
+  options?: DetectDeviceModelOptions,
+): Promise<string | null> {
+  const isNative =
+    options?.isNativePlatform ??
+    (typeof Capacitor !== 'undefined' && typeof Capacitor.isNativePlatform === 'function'
+      ? Capacitor.isNativePlatform()
+      : false);
+
+  if (isNative || options?.getDeviceInfo) {
+    try {
+      const info = options?.getDeviceInfo
+        ? await options.getDeviceInfo()
+        : await Device.getInfo();
+      const formatted = formatDeviceModelName(info?.manufacturer, info?.model);
+      if (formatted) {
+        return formatted;
+      }
+    } catch {
+      // Переходим к браузерному fallback
+    }
+  }
+
+  if (options?.getHighEntropyModel) {
+    try {
+      const hintModel = await options.getHighEntropyModel();
+      const formatted = formatDeviceModelName(null, hintModel);
+      if (formatted) {
+        return formatted;
+      }
+    } catch {
+      // Игнорируем ошибку Client Hints
+    }
+  } else if (typeof navigator !== 'undefined') {
+    const uaData = (
+      navigator as Navigator & {
         userAgentData?: {
-          getHighEntropyValues?: (hints: string[]) => Promise<{ model?: string }>;
+          getHighEntropyValues?: (
+            hints: readonly string[],
+          ) => Promise<{ readonly model?: string }>;
         };
-      };
-      const hints = await navWithUAData.userAgentData?.getHighEntropyValues?.(['model']);
-      hintModel = hints?.model;
-    }
+      }
+    ).userAgentData;
 
-    const formattedHint = formatDeviceModelName({ model: hintModel });
-    if (formattedHint) {
-      return formattedHint;
+    if (typeof uaData?.getHighEntropyValues === 'function') {
+      try {
+        const hints = await uaData.getHighEntropyValues(['model']);
+        const formatted = formatDeviceModelName(null, hints?.model);
+        if (formatted) {
+          return formatted;
+        }
+      } catch {
+        // Игнорируем недоступность Client Hints
+      }
     }
-  } catch {
-    // Игнорируем ошибку Client Hints
   }
 
-  // 3. Fallback из User-Agent (Android браузер / WebView)
-  const ua =
-    deps?.userAgent ??
-    (typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string'
-      ? navigator.userAgent
-      : '');
+  const uaString =
+    options?.userAgent ??
+    (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+  return parseDeviceModelFromUserAgent(uaString);
+}
 
-  return parseAndroidModelFromUserAgent(ua);
+/**
+ * Форматирует строку издания для шапки Титульного листа:
+ * `"E-Ink Edition · <Модель>"` или `"E-Ink Edition"`.
+ */
+export function formatEinkEditionHeader(model?: string | null): string {
+  const clean = typeof model === 'string' ? model.trim() : '';
+  return clean.length > 0 ? `E-Ink Edition · ${clean}` : 'E-Ink Edition';
 }
