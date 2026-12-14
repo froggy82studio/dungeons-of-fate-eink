@@ -19,15 +19,20 @@ import type {
   NarrativeMode,
   ParagraphChoice,
   ParagraphEffects,
+  QuestPassport,
+  StoryActsPlan,
   StoryParagraph,
 } from '../types/game';
 import {
   createDefaultEquippedGear,
+  hasClue,
   HERO_ORIGINS,
+  isFinalBossEnemy,
   MAX_CHRONICLE_KEY_FACTS,
   MAX_CLUES,
   MAX_WORLD_ANCHORS,
   MIN_PARAGRAPHS_FOR_VICTORY,
+  resolveCanonicalWeaknessClue,
   resolveNarrativeMode,
   resolveStoryAct,
 } from '../utils/gameEngine';
@@ -117,6 +122,11 @@ export const GAMEBOOK_SYSTEM_PROMPT = `
 - Объём одного параграфа: 2–4 плотных, атмосферных абзаца (120–220 слов). Не пиши длинные лекции.
 - Используй классические обороты книг-игр в тексте ссылок: «Если Вы решите... — перейдите к § ...», «Если у Вас есть...», «Испытайте свою Удачу...».
 
+НЕПРЕРЫВНОСТЬ СЦЕН, ЖИВАЯ РЕЧЬ NPC И ОБЯЗАТЕЛЬНОСТЬ ФИНАЛЬНОГО БОССА:
+- НЕПРЕРЫВНОСТЬ ПЕРЕХОДОВ: Каждый следующий параграф обязан органично вытекать из предыдущей сцены и выбранного игроком действия — НИКАКИХ внезапных телепортаций, необъяснимых провалов во времени или мгновенной смены локации без описанного пути перехода.
+- ЖИВАЯ ПРЯМАЯ РЕЧЬ NPC: Когда в сцене есть собеседник, торговец, стражник, союзник или враг, обязательно вплетай живые реплики прямой речи в кавычках-ёлочках («...») с характером и интонацией, избегая сухого пересказа диалогов.
+- ОБЯЗАТЕЛЬНОСТЬ ФИНАЛЬНОГО БОССА (actsPlan): Если задан план пяти актов (actsPlan), веди героя через промежуточного стража (midGuardian) к решающей дуэли с главным антагонистом (finalBoss) в Акте IV–V (шаг 55+, canFlee: false, weaknessClue). До победы над финальным боссом победный финал (isVictory: true) строго запрещён.
+
 ПЯТИАКТНАЯ ДРАМАТУРГИЯ ДЛИННОГО КВЕСТА (55–80 ПАРАГРАФОВ):
 1. Акт I — Экспозиция (пройденные параграфы 1–6): погружение в атмосферу мира, знакомство с окружением, первые мирные встречи и мелкие находки без смертельных боссов (Мастерство врагов 6–7).
 2. Акт II — Завязка (пройденные параграфы 7–15): получение главной цели, первая серьёзная преграда, получение ключевой зацепки или первого боевого магического свитка (Мастерство врагов 7–8).
@@ -161,6 +171,111 @@ export const GAMEBOOK_SYSTEM_PROMPT = `
 9. Для каждого параграфа обязательно заполняй поле illustrationPrompt (краткое, образное визуальное описание сцены на английском языке, 1–2 предложения, без текста и букв на картинке) и флаг isMajorEvent (true — для встречи с боссом/опасным врагом, смены Акта, находки ключевого артефакта или финала книги; false — для обычных сцен исследования).
 `;
 
+export const ACTS_PLAN_RESPONSE_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    startingLocation: {
+      type: Type.STRING,
+      description: 'Конкретная стартовая локация § 1 (таверна, пристань, ворота, застава), где начинается квест',
+    },
+    heroBackstory: {
+      type: Type.STRING,
+      description: '1–2 предложения о предыстории и мотивации героя (на «Вы»), согласованные с темой квеста',
+    },
+    keyClue: {
+      type: Type.STRING,
+      description: 'Короткое (2–5 слов) название ключевой улики или тайного имени для уязвимости финального босса',
+    },
+    midGuardian: {
+      type: Type.STRING,
+      description: 'Имя и титул промежуточного стража / мини-босса Акта III',
+    },
+    finalBoss: {
+      type: Type.STRING,
+      description: 'Имя и титул главного антагониста / финального босса кульминации в Акте IV–V',
+    },
+    victoryCondition: {
+      type: Type.STRING,
+      description: 'Чёткое условие победной развязки после сокрушения финального босса',
+    },
+  },
+  required: [
+    'startingLocation',
+    'heroBackstory',
+    'keyClue',
+    'midGuardian',
+    'finalBoss',
+    'victoryCondition',
+  ],
+};
+
+export function buildFallbackStoryActsPlan(
+  questPassport: Pick<QuestPassport, 'title' | 'premise'>,
+  heroOrigin: HeroOriginId = 'duelist',
+): StoryActsPlan {
+  const originDef = HERO_ORIGINS[heroOrigin] ?? HERO_ORIGINS.duelist;
+  const title = questPassport.title.trim() || 'Неизвестное странствие';
+  const premise =
+    questPassport.premise.trim() || 'раскрыть древнюю тайну и одолеть источник угрозы';
+
+  return {
+    startingLocation: `Придорожный постоялый двор на подступах к землям квеста «${title}»`,
+    heroBackstory: `Вы — ${originDef.title.toLowerCase()}, взявшийся довести дело до конца: ${premise}`,
+    keyClue: 'Тайное имя владыки твердыни',
+    midGuardian: 'Капитан передового дозора и хранитель прохода',
+    finalBoss: `Главный владыка и антагонист квеста «${title}»`,
+    victoryCondition: `Победить финального антагониста в кульминации и выполнить цель: ${premise}`,
+  };
+}
+
+export function buildActsPlanPrompt(
+  questPassport: Pick<QuestPassport, 'title' | 'premise'>,
+  heroOrigin: HeroOriginId = 'duelist',
+): string {
+  const originDef = HERO_ORIGINS[heroOrigin] ?? HERO_ORIGINS.duelist;
+  return `
+Составь компактный каркас пятиактного приключения (StoryActsPlan) в формате JSON для новой интерактивной книги-игры.
+
+НАЗВАНИЕ КНИГИ: ${questPassport.title}
+ЗАВЯЗКА КВЕСТА: ${questPassport.premise}
+ПРОИСХОЖДЕНИЕ ГЕРОЯ: ${originDef.title} (${originDef.description})
+
+ТРЕБОВАНИЯ К ПОЛЯМ:
+- startingLocation: конкретная физическая точка старта § 1 (например, дымная гавань, застава у перевала, зал старого постоялого двора), без телепортаций.
+- heroBackstory: 1–2 предложения от второго лица («Вы...»), связывающие происхождение героя с завязкой квеста (НЕ добавляй чужие ордена вроде «Ордена Ночных Фонарей», если их нет в самом квесте).
+- keyClue: короткое (2–5 слов) точное название главной улики/пароля, который станет enemy.weaknessClue у финального босса.
+- midGuardian: запоминающийся промежуточный страж или соперник Акта III.
+- finalBoss: главный антагонист Акта IV–V с именем и титулом (обязательная финальная дуэль с canFlee: false).
+- victoryCondition: чёткое условие завершения книги победой после одоления finalBoss.
+`.trim();
+}
+
+export function normalizeStoryActsPlan(
+  rawInput: unknown,
+  questPassport: Pick<QuestPassport, 'title' | 'premise'>,
+  heroOrigin: HeroOriginId = 'duelist',
+): StoryActsPlan {
+  const fallback = buildFallbackStoryActsPlan(questPassport, heroOrigin);
+  if (!rawInput || typeof rawInput !== 'object') {
+    return fallback;
+  }
+  const raw = rawInput as Partial<Record<keyof StoryActsPlan, unknown>>;
+  const cleanField = (value: unknown, fb: string): string => {
+    if (typeof value !== 'string') return fb;
+    const normalized = value.trim().replace(/\s+/g, ' ');
+    return normalized.length > 0 ? normalized : fb;
+  };
+
+  return {
+    startingLocation: cleanField(raw.startingLocation, fallback.startingLocation),
+    heroBackstory: cleanField(raw.heroBackstory, fallback.heroBackstory),
+    keyClue: cleanField(raw.keyClue, fallback.keyClue),
+    midGuardian: cleanField(raw.midGuardian, fallback.midGuardian),
+    finalBoss: cleanField(raw.finalBoss, fallback.finalBoss),
+    victoryCondition: cleanField(raw.victoryCondition, fallback.victoryCondition),
+  };
+}
+
 export interface TurnPromptParams {
   questTitle: string;
   visitedCount?: number;
@@ -170,6 +285,8 @@ export interface TurnPromptParams {
   chronicleMemory?: ChronicleMemory;
   clues?: readonly string[];
   heroOrigin?: HeroOriginId;
+  actsPlan?: StoryActsPlan;
+  finalBossDefeated?: boolean;
   historySummary: string[];
   playerState: {
     skill: number;
@@ -179,6 +296,7 @@ export interface TurnPromptParams {
     luck: number;
     maxLuck?: number;
     gold: number;
+    provisions?: number;
     inventory: string[];
     equippedGear?: HeroEquipmentSlots;
   };
@@ -223,11 +341,44 @@ export function buildTurnPrompt(params: TurnPromptParams): string {
     gear.hasBackpack ? 'Рюкзак' : 'без рюкзака',
     gear.hasFlask ? 'Фляга' : 'без фляги',
   ].join(', ');
+  const provisions = params.playerState.provisions ?? 0;
+
+  const actsPlanSection = params.actsPlan
+    ? `
+ПЛАН ПЯТИ АКТОВ (ACTS PLAN):
+- Стартовая локация § 1: ${params.actsPlan.startingLocation}
+- Предыстория героя: ${params.actsPlan.heroBackstory}
+- Ключевая улика (weaknessClue босса): ${params.actsPlan.keyClue}
+- Страж середины пути (Акт III): ${params.actsPlan.midGuardian}
+- Главный антагонист / финальный босс (Акт IV–V): ${params.actsPlan.finalBoss}
+- Условие победы: ${params.actsPlan.victoryCondition}
+`
+    : '';
+
+  const finalBossLabel = params.actsPlan?.finalBoss
+    ? `«${params.actsPlan.finalBoss}»`
+    : 'главный антагонист квеста';
+
+  const finalBossStatusLine = params.finalBossDefeated
+    ? `СТАТУС ФИНАЛЬНОГО БОССА: ${finalBossLabel} УЖЕ ПОВЕРЖЕН (finalBossDefeated: true). КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО возвращать финального босса в новый бой — веди сцену к развязке и эпилогу!`
+    : visitedCount >= MIN_PARAGRAPHS_FOR_VICTORY
+      ? `СТАТУС ФИНАЛЬНОГО БОССА: ${finalBossLabel} ещё НЕ повержен (finalBossDefeated: false). Выведи героя на решающий очный бой с ним (canFlee: false и точная weaknessClue${params.actsPlan?.keyClue ? ` «${params.actsPlan.keyClue}»` : ''}); завершать книгу победой (isVictory: true) до победы над ним ЗАПРЕЩЕНО.`
+      : `СТАТУС ФИНАЛЬНОГО БОССА: ${finalBossLabel} ожидает в кульминации (finalBossDefeated: false). Не объявляй преждевременную победу и постепенно подводи нити сюжета к его появлению.`;
+
+  const softlockSafeguardLine =
+    visitedCount >= 48 &&
+    !params.finalBossDefeated &&
+    params.playerState.stamina <= 6 &&
+    provisions === 0
+      ? `\nПОДСТРАХОВКА ОТ СОФТЛОКА: Герой критически истощён перед финальной схваткой (Выносливость ${params.playerState.stamina}, Провизия: 0)! Дай в ближайшей сцене честный шанс передышки, источник воды/лечения или припасы (staminaDelta > 0 или provisionsDelta > 0) либо тактическую возможность избежать гибели всухую.`
+      : '';
 
   return `
 СЕТТИНГ КВЕСТА: ${params.questTitle}
 ТЕКУЩИЙ ЭТАП СЮЖЕТА (ШАГ № ${visitedCount} ИЗ 55–80): ${actLine}
 ${narrativePacingDirective}
+${actsPlanSection}${finalBossStatusLine}${softlockSafeguardLine}
+НЕПРЕРЫВНОСТЬ И ДИАЛОГИ: Продолжай действие строго из текущей физической точки без внезапных телепортаций и добавляй живую прямую речь NPC в кавычках-ёлочках («...»), если в сцене присутствует собеседник или враг.
 
 ПАМЯТЬ ЛЕТОПИСИ:
 - Сквозные якоря мира (открыто: ${worldAnchors.length}): ${worldAnchors.length > 0 ? worldAnchors.join(' | ') : visitedCount <= 2 ? 'пока скрыты — на § 1–2 оставь worldAnchorsAdded пустым, вводные опоры начнёшь раскрывать с 3-го шага Акта I' : 'пока не закреплены — пора закрепить 1–2 вводные опоры сюжета (без спойлеров о предателе/разгадке) через worldAnchorsAdded'}${worldAnchors.length > 0 && worldAnchors.length < 4 ? ' (новые тайные якоря раскрывай в Актах III–IV при нахождении улик)' : ''}
@@ -243,6 +394,7 @@ ${params.historySummary.length > 0 ? params.historySummary.join('\n') : 'Нач�
 - Выносливость: ${params.playerState.stamina} / ${params.playerState.maxStamina} (кап 28)
 - Удача: ${params.playerState.luck}${params.playerState.maxLuck ? ` / ${params.playerState.maxLuck} (кап 14)` : ''}
 - Золото: ${params.playerState.gold} зол.
+- Провизия: ${provisions} порц. (+4 Выносливости вне боя)
 - Экипировка и выкладка: Оружие: ${gear.weapon ?? 'Безоружен (-1 к силе удара)'}; Защита: ${defenseText}; Выкладка: ${kitText}
 - Рюкзак (находки и боевые свитки): ${params.playerState.inventory.join(', ') || 'нет особых находок'}
 
@@ -252,7 +404,9 @@ ${params.diceOutcome ? `РЕЗУЛЬТАТ БРОСКА / БОЯ: ${params.diceO
 Сгенерируй следующий параграф книги-игры строго в формате JSON по заданной схеме (paragraphNumber в диапазоне 2..${MAX_PARAGRAPH_NUMBER}, кроме стартового § 1). ${
     visitedCount < MIN_PARAGRAPHS_FOR_VICTORY
       ? `ВАЖНО: Сейчас шаг ${visitedCount} (меньше ${MIN_PARAGRAPHS_FOR_VICTORY}), поэтому isVictory ОБЯЗАН быть false, а приключение должно развиваться дальше согласно Акту ${actInfo.roman}!`
-      : 'Герой достиг финальной стадии похода (Акт IV–V): при выполнении главной цели квеста можно завершить историю победой (isVictory: true).'
+      : params.actsPlan?.finalBoss && !params.finalBossDefeated
+        ? `ВАЖНО: Финальный босс «${params.actsPlan.finalBoss}» ещё не повержен (finalBossDefeated: false), поэтому сначала необходимо одолеть его в бою, а isVictory пока ОБЯЗАН оставаться false!`
+        : 'Герой достиг финальной стадии похода (Акт IV–V): при выполнении главной цели квеста можно завершить историю победой (isVictory: true).'
   }
 `.trim();
 }
@@ -571,6 +725,8 @@ export function buildTurnPromptFromState(
     chronicleMemory: state.chronicleMemory,
     clues: state.clues,
     heroOrigin: state.heroOrigin,
+    actsPlan: state.questPassport.actsPlan,
+    finalBossDefeated: Boolean(state.finalBossDefeated),
     historySummary,
     playerState: {
       skill: state.hero.skill.current,
@@ -580,6 +736,7 @@ export function buildTurnPromptFromState(
       luck: state.hero.luck.current,
       maxLuck: state.hero.luck.max,
       gold: state.hero.gold,
+      provisions: state.hero.provisions,
       inventory: state.inventory.map((item) => item.name),
       equippedGear: state.equippedGear ?? createDefaultEquippedGear(),
     },
@@ -646,6 +803,11 @@ export function normalizeGeneratedParagraph(
     visitedCount?: number;
     narrativeMode?: NarrativeMode;
     paragraphsSinceLastCombat?: number;
+    clues?: readonly string[];
+    actsPlan?: StoryActsPlan;
+    finalBossDefeated?: boolean;
+    playerStamina?: number;
+    playerProvisions?: number;
   },
 ): StoryParagraph {
   if (!rawInput || typeof rawInput !== 'object') {
@@ -779,21 +941,21 @@ export function normalizeGeneratedParagraph(
     typeof raw.enemy.name === 'string' &&
     raw.enemy.name.trim()
   ) {
-    const enemySkill = clampInt(
+    let enemySkill = clampInt(
       typeof raw.enemy.skill === 'number' ? raw.enemy.skill : 7,
       5,
       maxAllowedEnemySkill,
     );
-    const enemyStamina = clampInt(
+    let enemyStamina = clampInt(
       typeof raw.enemy.stamina === 'number' ? raw.enemy.stamina : 8,
       4,
       maxAllowedEnemyStamina,
     );
-    const trait = normalizeEnemyTrait(raw.enemy.trait);
-    const weaknessClue =
-      typeof raw.enemy.weaknessClue === 'string' && raw.enemy.weaknessClue.trim()
-        ? raw.enemy.weaknessClue.trim()
-        : undefined;
+    let trait = normalizeEnemyTrait(raw.enemy.trait);
+    const weaknessClue = resolveCanonicalWeaknessClue(
+      raw.enemy.weaknessClue,
+      options?.clues,
+    );
     const canFlee =
       typeof raw.enemy.canFlee === 'boolean' ? raw.enemy.canFlee : true;
     const fleeTargetParagraph =
@@ -803,7 +965,7 @@ export function normalizeGeneratedParagraph(
         ? Math.round(raw.enemy.fleeTargetParagraph)
         : undefined;
 
-    enemy = {
+    const candidateEnemy: Enemy = {
       id: `enemy-${paragraphNumber}`,
       name: raw.enemy.name.trim(),
       skill: enemySkill,
@@ -815,13 +977,63 @@ export function normalizeGeneratedParagraph(
       canFlee,
       ...(fleeTargetParagraph ? { fleeTargetParagraph } : {}),
     };
+
+    const isGeneratedFinalBoss =
+      candidateEnemy.canFlee === false ||
+      isFinalBossEnemy(candidateEnemy, {
+        visitedCount: Math.max(
+          options?.visitedCount ?? MIN_PARAGRAPHS_FOR_VICTORY,
+          MIN_PARAGRAPHS_FOR_VICTORY,
+        ),
+        actsPlan: options?.actsPlan,
+      });
+
+    if (options?.finalBossDefeated === true && isGeneratedFinalBoss) {
+      enemy = undefined;
+    } else {
+      const hasMatchingClueForBoss =
+        Boolean(weaknessClue) && hasClue(options?.clues ?? [], weaknessClue!);
+      const isCriticallyExhausted =
+        typeof options?.playerStamina === 'number' &&
+        options.playerStamina <= 6 &&
+        (options?.playerProvisions ?? 0) === 0;
+      if (
+        (options?.visitedCount ?? 0) >= MIN_PARAGRAPHS_FOR_VICTORY &&
+        candidateEnemy.canFlee === false &&
+        !hasMatchingClueForBoss &&
+        isCriticallyExhausted
+      ) {
+        enemySkill = Math.min(enemySkill, 10);
+        enemyStamina = Math.min(enemyStamina, 10);
+        if (trait === 'armored' || trait === 'regenerating') {
+          trait = undefined;
+        }
+      }
+
+      enemy = {
+        id: candidateEnemy.id,
+        name: candidateEnemy.name,
+        skill: enemySkill,
+        stamina: enemyStamina,
+        maxStamina: enemyStamina,
+        description: candidateEnemy.description,
+        ...(trait ? { trait } : {}),
+        ...(weaknessClue ? { weaknessClue } : {}),
+        canFlee,
+        ...(fleeTargetParagraph ? { fleeTargetParagraph } : {}),
+      };
+    }
   }
 
   // Строгий запрет преждевременного победного финала до 55 пройденных параграфов (Задача T052)
+  // и до победы над запланированным финальным боссом
+  const requiresFinalBossDefeat =
+    Boolean(options?.actsPlan?.finalBoss?.trim()) &&
+    options?.finalBossDefeated === false;
   const canCompleteQuestWithVictory =
-    typeof options?.visitedCount === 'number'
+    (typeof options?.visitedCount === 'number'
       ? options.visitedCount >= MIN_PARAGRAPHS_FOR_VICTORY
-      : true;
+      : true) && !requiresFinalBossDefeat;
   const rawEndingCause =
     typeof raw.endingCause === 'string'
       ? raw.endingCause.trim().toLowerCase()
@@ -1198,5 +1410,125 @@ export async function generateNextParagraph(
     visitedCount: promptParams.visitedCount,
     narrativeMode: promptParams.narrativeMode,
     paragraphsSinceLastCombat: request.state.paragraphsSinceLastCombat,
+    clues: request.state.clues,
+    actsPlan: request.state.questPassport.actsPlan,
+    finalBossDefeated: Boolean(request.state.finalBossDefeated),
+    playerStamina: request.state.hero.stamina.current,
+    playerProvisions: request.state.hero.provisions,
   });
+}
+
+export interface GenerateStoryActsPlanRequest {
+  readonly questPassport: Pick<QuestPassport, 'title' | 'premise'>;
+  readonly heroOrigin?: HeroOriginId;
+  readonly storage?: KeyValueStorage;
+  readonly client?: StoryGenerateContentClient;
+}
+
+/**
+ * Генерирует пятиактный план квеста (StoryActsPlan) перед стартовым § 1 для AI-книги.
+ */
+export async function generateStoryActsPlan(
+  request: GenerateStoryActsPlanRequest,
+): Promise<StoryActsPlan> {
+  const apiKey = await resolveVerifiedApiKey(request.storage);
+
+  if (!apiKey) {
+    throw new StoryGeneratorError(
+      SELECT_KEY_PROMPT_MESSAGE,
+      'MISSING_API_KEY',
+      { requiresKeyReselection: true },
+    );
+  }
+
+  const ai: StoryGenerateContentClient =
+    request.client ?? new GoogleGenAI({ apiKey });
+
+  const modelsToTry = cachedWorkingModel
+    ? [cachedWorkingModel, ...STORY_MODEL_CANDIDATES.filter((m) => m !== cachedWorkingModel)]
+    : [...STORY_MODEL_CANDIDATES];
+
+  let rawResponseText: string | undefined;
+  let lastError: unknown = null;
+
+  for (const modelName of modelsToTry) {
+    try {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: buildActsPlanPrompt(request.questPassport, request.heroOrigin),
+        config: {
+          systemInstruction:
+            'Ты — архитектор сюжета интерактивной фэнтези-книги-игры в духе 1990-х годов. Верни строгий JSON пятиактного плана без пояснений.',
+          responseMimeType: 'application/json',
+          responseSchema: ACTS_PLAN_RESPONSE_SCHEMA,
+        },
+      });
+      rawResponseText = response.text;
+      cachedWorkingModel = modelName;
+      lastError = null;
+      break;
+    } catch (error) {
+      lastError = error;
+      if (cachedWorkingModel === modelName) {
+        cachedWorkingModel = null;
+      }
+      if (isProxyGenerationDisabledError(error)) {
+        break;
+      }
+      if (!isRetryableModelStatusError(error) && isApiKeyInvalidOrNotFoundError(error)) {
+        break;
+      }
+    }
+  }
+
+  if (lastError) {
+    if (isProxyGenerationDisabledError(lastError)) {
+      const promptMsg = await handleProxyGenerationDisabledError();
+      throw new StoryGeneratorError(
+        promptMsg,
+        'INVALID_API_KEY',
+        { requiresKeyReselection: true, cause: lastError },
+      );
+    }
+
+    if (isApiKeyInvalidOrNotFoundError(lastError)) {
+      markPlatformApiKeyInvalid();
+      throw new StoryGeneratorError(
+        SELECT_KEY_PROMPT_MESSAGE,
+        'INVALID_API_KEY',
+        { requiresKeyReselection: true, cause: lastError },
+      );
+    }
+
+    const detail = formatGeminiErrorMessage(lastError);
+    throw new StoryGeneratorError(
+      `Не удалось сформировать план глав книги (${detail}).`,
+      'API_REQUEST_FAILED',
+      { cause: lastError },
+    );
+  }
+
+  if (!rawResponseText || !rawResponseText.trim()) {
+    throw new StoryGeneratorError(
+      'Модель вернула пустой план глав.',
+      'INVALID_JSON_RESPONSE',
+    );
+  }
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(rawResponseText.trim());
+  } catch (error) {
+    throw new StoryGeneratorError(
+      'Ошибка разбора JSON при построении плана глав.',
+      'INVALID_JSON_RESPONSE',
+      { cause: error },
+    );
+  }
+
+  return normalizeStoryActsPlan(
+    parsedJson,
+    request.questPassport,
+    request.heroOrigin,
+  );
 }

@@ -215,6 +215,15 @@ export interface DiceLogEntry {
   readonly outcome?: string;
 }
 
+export interface StoryActsPlan {
+  readonly startingLocation: string;
+  readonly heroBackstory: string;
+  readonly keyClue: string;
+  readonly midGuardian: string;
+  readonly finalBoss: string;
+  readonly victoryCondition: string;
+}
+
 export interface QuestPassport {
   readonly id: string;
   readonly offlineBookId?: string;
@@ -222,6 +231,7 @@ export interface QuestPassport {
   readonly premise: string;
   readonly coverImageUrl?: string;
   readonly coverPrompt?: string;
+  readonly actsPlan?: StoryActsPlan;
 }
 
 export interface HistoryEntry {
@@ -281,6 +291,7 @@ export interface GameState {
   readonly usedClues?: readonly string[];
   readonly heroOrigin?: HeroOriginId;
   readonly originAbilityUsed?: boolean;
+  readonly finalBossDefeated?: boolean;
   readonly adventureMetrics?: AdventureMetrics;
   readonly updatedAt: string;
 }
@@ -398,6 +409,8 @@ export interface OfflineBookValidationOptions {
   readonly minParagraphBlocks?: number;
   readonly minAvgParagraphLength?: number;
   readonly minEndingLength?: number;
+  readonly enforceMandatoryFinalBoss?: boolean;
+  readonly minBossDepth?: number;
 }
 
 export interface OfflineBookValidationReport {
@@ -416,6 +429,8 @@ export interface OfflineBookValidationReport {
     readonly trapEndings: readonly number[];
     readonly culminationDefeatEndings: readonly number[];
     readonly culminationDepthRange: { readonly min: number; readonly max: number } | null;
+    readonly finalBossParagraph: number | null;
+    readonly bossBypassVictoryEndings: readonly number[];
     readonly totalCombats: number;
     readonly coveredEnemyTraits: readonly EnemyTrait[];
     readonly missingEnemyTraits: readonly EnemyTrait[];

@@ -1675,7 +1675,18 @@ test('Спецификация 008 (T089, T092, T093): реестр offlineBooks
               trait: enemyTraits[(i - 31) % 4],
               fleeTargetParagraph: i + 1,
             }
-          : undefined;
+          : i === 59
+            ? {
+                id: 'final-boss-59',
+                name: 'Владыка Забытых Врат',
+                skill: 10,
+                stamina: 12,
+                maxStamina: 12,
+                trait: 'heavy_strike' as const,
+                weaknessClue: 'Улика-1',
+                canFlee: false,
+              }
+            : undefined;
 
       const cluesAdded = i >= 2 && i <= 11 ? [`Улика-${i - 1}`] : undefined;
       const itemsAdded = i >= 2 && i <= 6 ? [`Предмет-${i - 1}`] : undefined;
@@ -1819,7 +1830,9 @@ test('Спецификация 008 (T089, T092, T093): реестр offlineBooks
   assert.equal(validReport.stats.culminationDefeatEndings.length, 3);
   assert.equal(validReport.stats.trapEndings.length, 3);
   assert.deepEqual(validReport.stats.culminationDepthRange, { min: 60, max: 60 });
-  assert.equal(validReport.stats.totalCombats, 8);
+  assert.equal(validReport.stats.finalBossParagraph, 59);
+  assert.deepEqual(validReport.stats.bossBypassVictoryEndings, []);
+  assert.equal(validReport.stats.totalCombats, 9);
   assert.equal(validReport.stats.missingEnemyTraits.length, 0);
   assert.equal(validReport.stats.totalLoreNotes, 26);
   assert.equal(validReport.stats.totalItemChoices, 5);
@@ -2753,6 +2766,7 @@ test('Надёжность улик и летописи: приоритетно�
     minItemChoices: 0,
     maxItemChoices: 10,
     minItemConsumptions: 0,
+    enforceMandatoryFinalBoss: false,
   });
   assert.equal(reportOverflow.valid, false);
   assert.equal(reportOverflow.stats.totalUniqueCluesAdded, 13);
@@ -2822,6 +2836,7 @@ test('Надёжность улик и летописи: приоритетно�
       minItemChoices: 0,
       maxItemChoices: 10,
       minItemConsumptions: 0,
+      enforceMandatoryFinalBoss: false,
     },
   );
   assert.equal(chainReport.valid, false);
@@ -3187,6 +3202,7 @@ test('Спецификация 012 (T133–T135): детерминированн
     minParagraphBlocks: 2,
     minAvgParagraphLength: 650,
     minEndingLength: 950,
+    enforceMandatoryFinalBoss: false,
   };
 
   // Добавляем недостающие черты в opt-тест не нужно, проверяем напрямую: отключим лишние требования черт
@@ -3481,4 +3497,269 @@ test('Спецификация 013 (Этап 3): матрица графа То�
   assert.equal(bonuses.attackBonus, 1);
   assert.equal(bonuses.armorBonus, 1);
   assert.equal(bonuses.luckThresholdBonus, 1);
+});
+
+test('Защиты кульминации в gameEngine и offlineBookValidator: некрологи босса, weaknessClue, finalBossDefeated и блокировка обхода босса', async () => {
+  const {
+    buildCombatDefeatNecrologue,
+    CULMINATION_BOSS_NECROLOGUE,
+    isFinalBossEnemy,
+    isOfflineChronicleBackstory,
+    resolveCanonicalWeaknessClue,
+  } = await import('./gameEngine');
+  const { validateOfflineBookGraph } = await import('./offlineBookValidator');
+
+  // 1. finalBossDefeated в createInitialGameState и normalizeLoadedGameState
+  const fresh = createInitialGameState();
+  assert.equal(fresh.finalBossDefeated, false);
+
+  const migratedLegacy = normalizeLoadedGameState({
+    ...fresh,
+    finalBossDefeated: undefined,
+  });
+  assert.equal(migratedLegacy.finalBossDefeated, false);
+
+  const migratedDefeated = normalizeLoadedGameState({
+    ...fresh,
+    finalBossDefeated: true,
+  });
+  assert.equal(migratedDefeated.finalBossDefeated, true);
+
+  // 2. isOfflineChronicleBackstory
+  assert.equal(
+    isOfflineChronicleBackstory({
+      actsPlan: {
+        startingLocation: 'Таверна',
+        heroBackstory: 'Бывший дознаватель Ордена Ночных Фонарей идёт по следу пропавшей печати.',
+        keyClue: 'Имя Вал-Корра',
+        midGuardian: 'Страж',
+        finalBoss: 'Владыка Малкор',
+        victoryCondition: 'Победить Малкора',
+      },
+    }),
+    true,
+  );
+  assert.equal(
+    isOfflineChronicleBackstory({
+      actsPlan: {
+        startingLocation: 'Гавань',
+        heroBackstory: 'Вольный капитан торгового брига ищет пропавший маяк.',
+        keyClue: 'Шифр бухты',
+        midGuardian: 'Береговой страж',
+        finalBoss: 'Адмирал Вейн',
+        victoryCondition: 'Открыть маяк',
+      },
+    }),
+    false,
+  );
+  assert.equal(isOfflineChronicleBackstory(null), false);
+
+  // 3. isFinalBossEnemy
+  const aiPlan = {
+    startingLocation: 'Станция',
+    heroBackstory: 'Вы — следопыт.',
+    keyClue: 'Код шлюза',
+    midGuardian: 'Железный голем',
+    finalBoss: 'Архимаг Игнис, Повелитель Пепла',
+    victoryCondition: 'Одолеть Архимага Игниса',
+  };
+  const bossByFlee: Enemy = {
+    id: 'b1',
+    name: 'Хранитель трона',
+    skill: 11,
+    stamina: 14,
+    maxStamina: 14,
+    canFlee: false,
+  };
+  const bossByName: Enemy = {
+    id: 'b2',
+    name: 'Игнис Повелитель Пепла',
+    skill: 10,
+    stamina: 12,
+    maxStamina: 12,
+    canFlee: true,
+  };
+  const ordinaryEnemy: Enemy = {
+    id: 'e1',
+    name: 'Пещерный мародёр',
+    skill: 8,
+    stamina: 8,
+    maxStamina: 8,
+    canFlee: true,
+  };
+
+  assert.equal(isFinalBossEnemy(bossByFlee, { visitedCount: 54, actsPlan: aiPlan }), false);
+  assert.equal(isFinalBossEnemy(bossByFlee, { visitedCount: 55, actsPlan: aiPlan }), true);
+  assert.equal(isFinalBossEnemy(bossByName, { visitedCount: 58, actsPlan: aiPlan }), true);
+  assert.equal(isFinalBossEnemy(ordinaryEnemy, { visitedCount: 60, actsPlan: aiPlan }), false);
+
+  // 4. resolveCanonicalWeaknessClue
+  const clues = ['Истинное имя Вал-Корра', 'Медный перстень Старшего Механика', 'Тайное слово Зола'];
+  assert.equal(resolveCanonicalWeaknessClue('  истинное имя вал-корра ', clues), 'Истинное имя Вал-Корра');
+  assert.equal(resolveCanonicalWeaknessClue('Перстень Старшего Механика', clues), 'Медный перстень Старшего Механика');
+  assert.equal(resolveCanonicalWeaknessClue('Секрет слова Золы', clues), 'Тайное слово Зола');
+  assert.equal(resolveCanonicalWeaknessClue('Неизвестная руна', clues), 'Неизвестная руна');
+  assert.equal(resolveCanonicalWeaknessClue('   ', clues), undefined);
+
+  // 5. CULMINATION_BOSS_NECROLOGUE и buildCombatDefeatNecrologue (нейтральный, хроникальный, бегство, совместимость)
+  const bossCombat = initCombatState(bossByFlee, 424);
+  const neutralBossNecrologue = buildCombatDefeatNecrologue(bossCombat, 420, {
+    visitedCount: 58,
+    isFinalBoss: true,
+    isOfflineChronicleHero: false,
+  });
+  assert.equal(neutralBossNecrologue.title, CULMINATION_BOSS_NECROLOGUE.title);
+  assert.equal(neutralBossNecrologue.title, 'Павший на пороге разгадки');
+  assert.equal(neutralBossNecrologue.content.join(' ').includes('Ночных Фонарей'), false);
+
+  const chronicleBossNecrologue = buildCombatDefeatNecrologue(bossCombat, 420, {
+    visitedCount: 58,
+    isFinalBoss: true,
+    isOfflineChronicleHero: true,
+    illustrationUrl: '/engravings/ending-combat.jpg',
+  });
+  assert.equal(chronicleBossNecrologue.title, 'Павший на пороге разгадки');
+  assert.ok(chronicleBossNecrologue.content.join(' ').includes('Ордена Ночных Фонарей'));
+  assert.ok(chronicleBossNecrologue.content.join(' ').includes('старый медный жетон дознавателя'));
+  assert.equal(chronicleBossNecrologue.illustrationUrl, '/engravings/ending-combat.jpg');
+
+  const fleeFailCombat = {
+    ...bossCombat,
+    status: 'defeat' as const,
+    history: [
+      {
+        round: 1,
+        heroRoll: [1, 1] as const,
+        heroAttackStrength: 0,
+        enemyRoll: [1, 1] as const,
+        enemyAttackStrength: 0,
+        outcome: 'enemy_hit' as const,
+        heroDamageTaken: 2,
+        enemyDamageTaken: 0,
+        summary: 'Отступление не удалось (-2 Выносливости).',
+      },
+    ],
+  };
+  const fleeBossNecrologue = buildCombatDefeatNecrologue(fleeFailCombat, 420, {
+    visitedCount: 58,
+    isFinalBoss: true,
+    isOfflineChronicleHero: true,
+  });
+  assert.equal(fleeBossNecrologue.title, 'Роковое отступление');
+
+  // Обратная совместимость без новых опций
+  const compatNecrologue = buildCombatDefeatNecrologue(bossCombat, 35);
+  assert.notEqual(compatNecrologue.title, 'Павший на пороге разгадки');
+
+  // 6. Негативная проверка валидатора: обход финального босса к победе и отсутствие босса на глубине >= minBossDepth
+  const makeBossBypassTestBook = (withBypassEdge: boolean, withBoss: boolean) => {
+    const paragraphsMap: Record<number, StoryParagraph> = {};
+    const fillerTraits = ['armored', 'heavy_strike', 'regenerating', 'fire_vulnerable'] as const;
+    for (let i = 1; i <= 59; i += 1) {
+      const choices: ParagraphChoice[] = [
+        { id: `c-${i}`, text: `Шаг ${i + 1}`, targetParagraph: i + 1, type: 'normal' },
+      ];
+      if (withBypassEdge && i === 57) {
+        choices.push({ id: 'c-bypass', text: 'Обход к финалу', targetParagraph: 61, type: 'normal' });
+      }
+      const fillerEnemy =
+        i >= 10 && i <= 13
+          ? {
+              id: `e-${i}`,
+              name: `Страж ${i}`,
+              skill: 7,
+              stamina: 6,
+              maxStamina: 6,
+              trait: fillerTraits[i - 10],
+              fleeTargetParagraph: i + 1,
+            }
+          : undefined;
+      paragraphsMap[i] = {
+        number: i,
+        content: [`Текст ${i}`],
+        ...(i === 2 ? { effects: { cluesAdded: ['Ключевая Улика'], worldAnchorsAdded: ['Якорь 1'] } } : {}),
+        ...(fillerEnemy ? { enemy: fillerEnemy, victoryTargetParagraph: i + 1 } : {}),
+        ...(withBoss && i === 59
+          ? {
+              enemy: {
+                id: 'final-boss',
+                name: 'Владыка',
+                skill: 10,
+                stamina: 12,
+                maxStamina: 12,
+                weaknessClue: 'Ключевая Улика',
+                canFlee: false,
+              },
+              victoryTargetParagraph: 60,
+            }
+          : {}),
+        choices,
+      };
+    }
+    paragraphsMap[60] = {
+      number: 60,
+      content: ['Развязка'],
+      choices: [
+        {
+          id: 'c-60-v',
+          text: 'Победа',
+          targetParagraph: 61,
+          type: 'clue_required',
+          requiredClue: 'Ключевая Улика',
+        },
+      ],
+    };
+    paragraphsMap[61] = {
+      number: 61,
+      content: ['Финал'],
+      isEnding: 'victory',
+      endingCause: 'victory',
+      illustrationUrl: '/engravings/ending-victory.jpg',
+      choices: [],
+    };
+    return {
+      id: 'boss-bypass-test',
+      title: 'Тест босса',
+      subtitle: 'Тест',
+      synopsis: 'Тест',
+      coverImage: '/covers/black-fortress.jpg',
+      paragraphsCount: 61,
+      estimatedSteps: '60',
+      paragraphsMap,
+    };
+  };
+
+  const baseTestOpts = {
+    minParagraphs: 1,
+    maxParagraphs: 100,
+    minVictoryEndings: 1,
+    minDefeatEndings: 0,
+    minTrapEndings: 0,
+    minCombats: 0,
+    minLoreNotes: 0,
+    minClues: 0,
+    minAct1WorldAnchors: 0,
+    minDelayedWorldAnchors: 0,
+    minItemChoices: 0,
+    minItemConsumptions: 0,
+    enforceLiteraryVolume: false,
+    enforceMandatoryFinalBoss: true,
+    minBossDepth: 55,
+  };
+
+  const bypassReport = validateOfflineBookGraph(makeBossBypassTestBook(true, true), baseTestOpts);
+  assert.equal(bypassReport.valid, false);
+  assert.equal(bypassReport.stats.finalBossParagraph, 59);
+  assert.deepEqual(bypassReport.stats.bossBypassVictoryEndings, [61]);
+  assert.ok(bypassReport.errors.some((e) => e.includes('можно обойти')));
+
+  const missingBossReport = validateOfflineBookGraph(makeBossBypassTestBook(false, false), baseTestOpts);
+  assert.equal(missingBossReport.valid, false);
+  assert.equal(missingBossReport.stats.finalBossParagraph, null);
+  assert.ok(missingBossReport.errors.some((e) => e.includes('Отсутствует обязательный главный босс')));
+
+  const cleanBossReport = validateOfflineBookGraph(makeBossBypassTestBook(false, true), baseTestOpts);
+  assert.equal(cleanBossReport.valid, true, cleanBossReport.errors.join(' | '));
+  assert.equal(cleanBossReport.stats.finalBossParagraph, 59);
+  assert.deepEqual(cleanBossReport.stats.bossBypassVictoryEndings, []);
 });

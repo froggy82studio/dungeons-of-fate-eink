@@ -48,8 +48,18 @@ export interface Book04BlueprintNode {
 interface LayerSpec {
   readonly layer: number;
   readonly act: 1 | 2 | 3 | 4 | 5;
-  readonly start: number;
-  readonly end: number;
+  readonly start?: number;
+  readonly end?: number;
+  readonly nodes?: readonly number[];
+}
+
+function getLayerNodes(spec: LayerSpec): readonly number[] {
+  if (spec.nodes) return spec.nodes;
+  const out: number[] = [];
+  for (let n = spec.start!; n <= spec.end!; n++) {
+    out.push(n);
+  }
+  return out;
 }
 
 const LAYER_SPECS: readonly LayerSpec[] = [
@@ -107,13 +117,17 @@ const LAYER_SPECS: readonly LayerSpec[] = [
   { layer: 51, act: 4, start: 387, end: 394 },
   { layer: 52, act: 4, start: 395, end: 400 },
   { layer: 53, act: 5, start: 401, end: 406 },
-  { layer: 54, act: 5, start: 407, end: 414 },
-  { layer: 55, act: 5, start: 415, end: 422 },
-  { layer: 56, act: 5, start: 423, end: 430 },
-  { layer: 57, act: 5, start: 431, end: 438 },
-  { layer: 58, act: 5, start: 439, end: 446 },
-  { layer: 59, act: 5, start: 447, end: 454 },
-  { layer: 60, act: 5, start: 455, end: 462 },
+  { layer: 54, act: 5, start: 407, end: 417 },
+  { layer: 55, act: 5, start: 418, end: 429 },
+  { layer: 56, act: 5, start: 430, end: 442 },
+  {
+    layer: 57,
+    act: 5,
+    nodes: [443, 444, 445, 446, 447, 448, 449, 450, 451, 453, 454, 455, 458, 462],
+  },
+  { layer: 58, act: 5, nodes: [452] },
+  { layer: 59, act: 5, nodes: [460] },
+  { layer: 60, act: 5, nodes: [456, 457, 459, 461] },
   { layer: 61, act: 5, start: 463, end: 470 },
   { layer: 62, act: 5, start: 471, end: 478 },
   { layer: 63, act: 5, start: 479, end: 486 },
@@ -502,16 +516,14 @@ function buildDefaultLayerTargets(
   currentLayer: LayerSpec,
   nextLayer: LayerSpec,
 ): readonly number[] {
-  const nextNodes: number[] = [];
-  for (let n = nextLayer.start; n <= nextLayer.end; n++) {
-    if (!TRAP_NUMBERS.has(n) && !PAID_ONLY_TARGETS.has(n)) {
-      nextNodes.push(n);
-    }
-  }
+  const curNodes = getLayerNodes(currentLayer);
+  const nextNodes = getLayerNodes(nextLayer).filter(
+    (n) => !TRAP_NUMBERS.has(n) && !PAID_ONLY_TARGETS.has(n),
+  );
 
   // Гарантируем, что у каждого узла текущего слоя 2 чистых перехода вперёд,
   // а каждый открытый узел следующего слоя имеет входящее ребро.
-  const curSize = currentLayer.end - currentLayer.start + 1;
+  const curSize = curNodes.length;
   if (currentLayer.layer === 0) {
     return [2, 3, 4];
   }
@@ -528,6 +540,9 @@ function buildDefaultLayerTargets(
   // Особая привязка, чтобы перед 494 на L=64 в 491/492 обязательно входили пути из 485/486,
   // а бои 32, 56, 134, 174, 234, 274, 334, 374, 426, 452 и ключевые проверки были 100% связаны.
   const nextCount = nextNodes.length;
+  if (nextCount === 1) {
+    return [nextNodes[0]];
+  }
   const primaryIdx = Math.floor((sourceIndex * nextCount) / curSize) % nextCount;
   const secondaryIdx = (primaryIdx + 1) % nextCount;
   const t1 = nextNodes[primaryIdx];
@@ -1072,9 +1087,39 @@ function buildChoicesForNode(
     ];
   }
 
+  if (num === 460) {
+    return [
+      {
+        id: 'c-460-watch',
+        text: 'Подойти к караульной переборке машинного зала',
+        targetParagraph: 456,
+        type: 'normal',
+      },
+      {
+        id: 'c-460-stairs',
+        text: 'Подняться по крутому обходному трапу',
+        targetParagraph: 457,
+        type: 'normal',
+      },
+      {
+        id: 'c-460-blueprints',
+        text: 'Проскользнуть в тихую комнату чертежей',
+        targetParagraph: 459,
+        type: 'normal',
+      },
+      {
+        id: 'c-460-crane',
+        text: 'Выйти в отсек подъёмного крана',
+        targetParagraph: 461,
+        type: 'normal',
+      },
+    ];
+  }
+
   if (!nextLayer) return [];
 
-  const sourceIdx = num - currentLayer.start;
+  const curNodes = getLayerNodes(currentLayer);
+  const sourceIdx = Math.max(0, curNodes.indexOf(num));
   const targets = buildDefaultLayerTargets(num, sourceIdx, currentLayer, nextLayer);
   return targets.map((t, idx) => ({
     id: `c-${num}-${idx === 0 ? 'a' : idx === 1 ? 'b' : 'c'}`,
@@ -1090,7 +1135,7 @@ function buildChoicesForNode(
 function createBlueprintNodes(): readonly Book04BlueprintNode[] {
   const layerByNumber = new Map<number, LayerSpec>();
   for (const spec of LAYER_SPECS) {
-    for (let n = spec.start; n <= spec.end; n++) {
+    for (const n of getLayerNodes(spec)) {
       layerByNumber.set(n, spec);
     }
   }
@@ -1100,8 +1145,9 @@ function createBlueprintNodes(): readonly Book04BlueprintNode[] {
   for (let num = 1; num <= 500; num++) {
     const spec = layerByNumber.get(num)!;
     const nextSpec = LAYER_SPECS.find((s) => s.layer === spec.layer + 1);
-    const layerSize = spec.end - spec.start + 1;
-    const indexInLayer = num - spec.start;
+    const layerNodes = getLayerNodes(spec);
+    const layerSize = layerNodes.length;
+    const indexInLayer = Math.max(0, layerNodes.indexOf(num));
     const route = getRouteForNode(spec.act, spec.layer, indexInLayer, layerSize);
     const combat = BOOK04_COMBATS[num];
     const isTrap = TRAP_NUMBERS.has(num);
@@ -1197,7 +1243,7 @@ function createBlueprintNodes(): readonly Book04BlueprintNode[] {
     [366, 374],
     [381, 390],
     [382, 390],
-    [418, 426],
+    [414, 426],
     [444, 452],
     [485, 491],
     [486, 492],
@@ -1237,9 +1283,10 @@ function createBlueprintNodes(): readonly Book04BlueprintNode[] {
     const prevSpec = LAYER_SPECS.find((s) => s.layer === targetSpec.layer - 1);
     if (!prevSpec) continue;
 
+    const prevLayerNodes = getLayerNodes(prevSpec);
     // Берём первый не-боевой, не-финальный, не-платный/специальный родитель предыдущего слоя
-    let candidateParentNum = prevSpec.start;
-    for (let p = prevSpec.start; p <= prevSpec.end; p++) {
+    let candidateParentNum = prevLayerNodes[0];
+    for (const p of prevLayerNodes) {
       const candidate = mutableNodes[p - 1];
       if (
         !candidate.enemy &&

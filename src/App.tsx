@@ -21,7 +21,9 @@ import {
   generateParagraphIllustration,
 } from './services/imageGenerator';
 import {
+  buildFallbackStoryActsPlan,
   generateNextParagraph,
+  generateStoryActsPlan,
   StoryGeneratorError,
 } from './services/storyGenerator';
 import type {
@@ -61,6 +63,8 @@ import {
   hasClue,
   HERO_ORIGINS,
   initCombatState,
+  isFinalBossEnemy,
+  isOfflineChronicleBackstory,
   loadAutosave,
   loadBookmarks,
   loadBookmarkSlot,
@@ -668,6 +672,7 @@ export default function App() {
       clues: [],
       heroOrigin: resolvedOrigin,
       originAbilityUsed: false,
+      finalBossDefeated: false,
       adventureMetrics: createEmptyAdventureMetrics(),
       updatedAt: new Date().toISOString(),
     };
@@ -697,8 +702,52 @@ export default function App() {
       return;
     }
 
+    let stateWithActsPlan = freshState;
+    if (!freshState.questPassport.actsPlan) {
+      setIsLoadingParagraph(true);
+      setGenerationError(null);
+      try {
+        const actsPlan = await generateStoryActsPlan({
+          questPassport: freshState.questPassport,
+          heroOrigin: resolvedOrigin,
+        });
+        stateWithActsPlan = {
+          ...freshState,
+          questPassport: {
+            ...freshState.questPassport,
+            actsPlan,
+          },
+        };
+        setGameState(stateWithActsPlan);
+      } catch (error) {
+        if (error instanceof StoryGeneratorError && error.requiresKeyReselection) {
+          setGenerationError(error.message);
+          setRequiresKeyReselection(true);
+          setHasApiKey(false);
+          setLastFailedRequest({
+            baseState: freshState,
+            chosenActionText: 'Открыть первую страницу книги (§ 1)',
+            targetParagraph: 1,
+          });
+          setIsLoadingParagraph(false);
+          return;
+        }
+        stateWithActsPlan = {
+          ...freshState,
+          questPassport: {
+            ...freshState.questPassport,
+            actsPlan: buildFallbackStoryActsPlan(
+              freshState.questPassport,
+              resolvedOrigin,
+            ),
+          },
+        };
+        setGameState(stateWithActsPlan);
+      }
+    }
+
     await executeParagraphRequest({
-      baseState: freshState,
+      baseState: stateWithActsPlan,
       chosenActionText: 'Открыть первую страницу книги (§ 1)',
       targetParagraph: 1,
     });
@@ -1037,17 +1086,30 @@ export default function App() {
       const isOfflineFullBook = isRegisteredOfflineBookPassport(
         candidateState.questPassport,
       );
+      const visitedCount = candidateState.history.length + 1;
+      const isFinalBoss = isFinalBossEnemy(candidateState.combat.enemy, {
+        visitedCount,
+        actsPlan: candidateState.questPassport.actsPlan,
+      });
+      const isOfflineChronicleHero =
+        isOfflineFullBook ||
+        isOfflineChronicleBackstory(candidateState.questPassport);
       const necrologue = buildCombatDefeatNecrologue(
         candidateState.combat,
         candidateState.currentParagraph?.number ?? 1,
-        isOfflineFullBook
-          ? {
-              illustrationUrl: resolveOutcomeEngraving(
-                'combat_defeat',
-                resolveOutcomeEngravingTheme(candidateState.questPassport),
-              ).url,
-            }
-          : undefined,
+        {
+          ...(isOfflineFullBook
+            ? {
+                illustrationUrl: resolveOutcomeEngraving(
+                  'combat_defeat',
+                  resolveOutcomeEngravingTheme(candidateState.questPassport),
+                ).url,
+              }
+            : {}),
+          visitedCount,
+          isFinalBoss,
+          isOfflineChronicleHero,
+        },
       );
       return {
         ...candidateState,
@@ -1116,19 +1178,31 @@ export default function App() {
     const isOfflineFullBook = isRegisteredOfflineBookPassport(
       gameState.questPassport,
     );
+    const luckVisitedCount = gameState.history.length + 1;
+    const luckIsFinalBoss = isFinalBossEnemy(resolution.combat.enemy, {
+      visitedCount: luckVisitedCount,
+      actsPlan: gameState.questPassport.actsPlan,
+    });
+    const luckIsOfflineChronicleHero =
+      isOfflineFullBook || isOfflineChronicleBackstory(gameState.questPassport);
     const defeatedParagraph =
       resolution.combat.status === 'defeat'
         ? buildCombatDefeatNecrologue(
             resolution.combat,
             gameState.currentParagraph?.number ?? 1,
-            isOfflineFullBook
-              ? {
-                  illustrationUrl: resolveOutcomeEngraving(
-                    'combat_defeat',
-                    resolveOutcomeEngravingTheme(gameState.questPassport),
-                  ).url,
-                }
-              : undefined,
+            {
+              ...(isOfflineFullBook
+                ? {
+                    illustrationUrl: resolveOutcomeEngraving(
+                      'combat_defeat',
+                      resolveOutcomeEngravingTheme(gameState.questPassport),
+                    ).url,
+                  }
+                : {}),
+              visitedCount: luckVisitedCount,
+              isFinalBoss: luckIsFinalBoss,
+              isOfflineChronicleHero: luckIsOfflineChronicleHero,
+            },
           )
         : gameState.currentParagraph;
 
@@ -1199,19 +1273,32 @@ export default function App() {
     const isOfflineFullBook = isRegisteredOfflineBookPassport(
       stateAfterReroll.questPassport,
     );
+    const rerollVisitedCount = stateAfterReroll.history.length + 1;
+    const rerollIsFinalBoss = isFinalBossEnemy(resolution.combat.enemy, {
+      visitedCount: rerollVisitedCount,
+      actsPlan: stateAfterReroll.questPassport.actsPlan,
+    });
+    const rerollIsOfflineChronicleHero =
+      isOfflineFullBook ||
+      isOfflineChronicleBackstory(stateAfterReroll.questPassport);
     const defeatedParagraph =
       resolution.combat.status === 'defeat'
         ? buildCombatDefeatNecrologue(
             resolution.combat,
             stateAfterReroll.currentParagraph?.number ?? 1,
-            isOfflineFullBook
-              ? {
-                  illustrationUrl: resolveOutcomeEngraving(
-                    'combat_defeat',
-                    resolveOutcomeEngravingTheme(stateAfterReroll.questPassport),
-                  ).url,
-                }
-              : undefined,
+            {
+              ...(isOfflineFullBook
+                ? {
+                    illustrationUrl: resolveOutcomeEngraving(
+                      'combat_defeat',
+                      resolveOutcomeEngravingTheme(stateAfterReroll.questPassport),
+                    ).url,
+                  }
+                : {}),
+              visitedCount: rerollVisitedCount,
+              isFinalBoss: rerollIsFinalBoss,
+              isOfflineChronicleHero: rerollIsOfflineChronicleHero,
+            },
           )
         : stateAfterReroll.currentParagraph;
 
@@ -1259,19 +1346,31 @@ export default function App() {
     const isOfflineFullBook = isRegisteredOfflineBookPassport(
       nextState.questPassport,
     );
+    const fleeVisitedCount = nextState.history.length + 1;
+    const fleeIsFinalBoss = isFinalBossEnemy(nextState.combat.enemy, {
+      visitedCount: fleeVisitedCount,
+      actsPlan: nextState.questPassport.actsPlan,
+    });
+    const fleeIsOfflineChronicleHero =
+      isOfflineFullBook || isOfflineChronicleBackstory(nextState.questPassport);
     const defeatedParagraph =
       nextState.combat.status === 'defeat'
         ? buildCombatDefeatNecrologue(
             nextState.combat,
             nextState.currentParagraph?.number ?? 1,
-            isOfflineFullBook
-              ? {
-                  illustrationUrl: resolveOutcomeEngraving(
-                    'combat_defeat',
-                    resolveOutcomeEngravingTheme(nextState.questPassport),
-                  ).url,
-                }
-              : undefined,
+            {
+              ...(isOfflineFullBook
+                ? {
+                    illustrationUrl: resolveOutcomeEngraving(
+                      'combat_defeat',
+                      resolveOutcomeEngravingTheme(nextState.questPassport),
+                    ).url,
+                  }
+                : {}),
+              visitedCount: fleeVisitedCount,
+              isFinalBoss: fleeIsFinalBoss,
+              isOfflineChronicleHero: fleeIsOfflineChronicleHero,
+            },
           )
         : nextState.currentParagraph;
 
@@ -1346,12 +1445,19 @@ export default function App() {
    */
   const handleProceedAfterCombatVictory = async (targetParagraph: number) => {
     const enemyName = gameState.combat?.enemy.name ?? 'Противник';
+    const defeatedFinalBoss =
+      Boolean(gameState.finalBossDefeated) ||
+      isFinalBossEnemy(gameState.combat?.enemy, {
+        visitedCount: gameState.history.length + 1,
+        actsPlan: gameState.questPassport.actsPlan,
+      });
     const baseStateAfterVictory: GameState = {
       ...gameState,
       phase: 'reading',
       combat: null,
       lastCheckResult: null,
       paragraphsSinceLastCombat: 0,
+      finalBossDefeated: defeatedFinalBoss,
     };
 
     const actionText = `Победа над противником «${enemyName}» и переход к § ${targetParagraph}`;

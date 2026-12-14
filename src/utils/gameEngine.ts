@@ -42,6 +42,7 @@ import type {
   StatCheckOutcome,
   StoryActId,
   StoryActInfo,
+  StoryActsPlan,
   StoryParagraph,
 } from '../types/game';
 
@@ -2158,6 +2159,314 @@ export const UNIVERSAL_COMBAT_NECROLOGUES = [
   },
 ] as const;
 
+export const CULMINATION_BOSS_NECROLOGUE = {
+  id: 'combat-culmination-boss-fatal',
+  title: 'Павший на пороге разгадки',
+  buildNeutralParagraphs: (enemyName: string): readonly [string, string] => [
+    `Решающая схватка с главным противником («${enemyName}») обрывается смертельным выпадом у самой цели похода. Клинок выскальзывает из немеющих пальцев, а каменные своды глухо отзываются последним эхом так и не завершённого поединка.`,
+    'Вы дошли до самого сердца тайны и почти коснулись разгадки, но последняя страница этой летописи остаётся недописанной — завершить начатое предстоит уже другому путнику.',
+  ],
+  buildChronicleParagraphs: (enemyName: string): readonly [string, string] => [
+    `Решающая схватка с главным противником («${enemyName}») обрывается смертельным выпадом у самой цели похода. Из пробитого ремня на каменные плиты со звоном выкатывается старый медный жетон дознавателя Ордена Ночных Фонарей, тускнея в сгущающейся тени.`,
+    'Хроника Ордена Ночных Фонарей сохранит вашу клятву до конца: вы дошли до самого порога разгадки, но перевернуть последнюю страницу суждено уже следующему дознавателю.',
+  ],
+  buildParagraphs: (
+    enemyName: string,
+    options?: { readonly isOfflineChronicleHero?: boolean },
+  ): readonly [string, string] =>
+    options?.isOfflineChronicleHero
+      ? CULMINATION_BOSS_NECROLOGUE.buildChronicleParagraphs(enemyName)
+      : CULMINATION_BOSS_NECROLOGUE.buildNeutralParagraphs(enemyName),
+} as const;
+
+function normalizeMatchText(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[«»"'`.,:;!?()—–-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function tokenizeMatchWords(normalized: string): string[] {
+  return normalized
+    .split(' ')
+    .map((word) => word.trim())
+    .filter((word) => word.length >= 3);
+}
+
+const RUSSIAN_ENDING_SUFFIXES = [
+  'ами',
+  'ями',
+  'ого',
+  'его',
+  'ому',
+  'ему',
+  'ыми',
+  'ими',
+  'ая',
+  'яя',
+  'ое',
+  'ее',
+  'ые',
+  'ие',
+  'ой',
+  'ей',
+  'ом',
+  'ем',
+  'ах',
+  'ях',
+  'ов',
+  'ев',
+  'а',
+  'я',
+  'о',
+  'е',
+  'ы',
+  'и',
+  'у',
+  'ю',
+  'ь',
+] as const;
+
+function stemRussianWord(word: string): string {
+  for (const suffix of RUSSIAN_ENDING_SUFFIXES) {
+    if (word.endsWith(suffix) && word.length - suffix.length >= 3) {
+      return word.slice(0, word.length - suffix.length);
+    }
+  }
+  return word;
+}
+
+function tokensSemanticallyMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  const stemA = stemRussianWord(a);
+  const stemB = stemRussianWord(b);
+  if (stemA === stemB && stemA.length >= 3) {
+    return true;
+  }
+  if (a.length >= 5 && b.length >= 5) {
+    const prefixLen = Math.min(5, a.length - 1, b.length - 1);
+    if (prefixLen >= 4 && a.slice(0, prefixLen) === b.slice(0, prefixLen)) {
+      return true;
+    }
+  }
+  if (a.length >= 4 && b.length >= 4 && a.slice(0, 4) === b.slice(0, 4)) {
+    return true;
+  }
+  return false;
+}
+
+const GENERIC_BOSS_TOKENS = new Set<string>([
+  'лорд',
+  'владыка',
+  'архимаг',
+  'капитан',
+  'страж',
+  'рыцарь',
+  'мастер',
+  'повелитель',
+  'верховный',
+  'темный',
+  'черный',
+  'древний',
+  'старый',
+  'бледный',
+  'тень',
+  'призрак',
+  'голем',
+  'король',
+  'хранитель',
+  'некромант',
+  'паломник',
+  'лоцман',
+  'антагонист',
+  'главный',
+]);
+
+/**
+ * Проверяет, относится ли предыстория героя в паспорте квеста к хронике Ордена Ночных Фонарей.
+ */
+export function isOfflineChronicleBackstory(
+  questPassport?: Pick<QuestPassport, 'actsPlan'> | null,
+): boolean {
+  const backstory = questPassport?.actsPlan?.heroBackstory?.trim() ?? '';
+  if (!backstory) return false;
+  const normalized = normalizeMatchText(backstory);
+  return /орден[а-я]*\s+ночных\s+фонарей/i.test(normalized);
+}
+
+/**
+ * Определяет, является ли противник главным финальным боссом кульминации (55+ шагов).
+ */
+export function isFinalBossEnemy(
+  enemy: Enemy | null | undefined,
+  options?: {
+    readonly visitedCount?: number;
+    readonly actsPlan?: StoryActsPlan;
+  },
+): boolean {
+  if (!enemy) return false;
+  if (
+    typeof options?.visitedCount !== 'number' ||
+    options.visitedCount < MIN_PARAGRAPHS_FOR_VICTORY
+  ) {
+    return false;
+  }
+  if (enemy.canFlee === false) {
+    return true;
+  }
+  const rawBoss = options.actsPlan?.finalBoss?.trim() ?? '';
+  const rawEnemy = enemy.name?.trim() ?? '';
+  if (!rawBoss || !rawEnemy) {
+    return false;
+  }
+
+  const normBoss = normalizeMatchText(rawBoss);
+  const normEnemy = normalizeMatchText(rawEnemy);
+  if (!normBoss || !normEnemy) {
+    return false;
+  }
+  if (
+    normEnemy === normBoss ||
+    (normEnemy.length >= 4 && normBoss.includes(normEnemy)) ||
+    (normBoss.length >= 4 && normEnemy.includes(normBoss))
+  ) {
+    return true;
+  }
+
+  const bossTokens = tokenizeMatchWords(normBoss);
+  const enemyTokens = tokenizeMatchWords(normEnemy);
+  if (bossTokens.length === 0 || enemyTokens.length === 0) {
+    return false;
+  }
+
+  const matchedBossTokens = bossTokens.filter((bt) =>
+    enemyTokens.some((et) => tokensSemanticallyMatch(bt, et)),
+  );
+  if (matchedBossTokens.length >= 2) {
+    return true;
+  }
+  if (matchedBossTokens.length === 1) {
+    const token = matchedBossTokens[0];
+    if (
+      !GENERIC_BOSS_TOKENS.has(token) &&
+      (bossTokens.length === 1 || enemyTokens.length === 1 || token.length >= 5)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const CLUE_FILLER_TOKENS = new Set<string>([
+  'улика',
+  'улики',
+  'тайное',
+  'тайный',
+  'тайная',
+  'слово',
+  'пароль',
+  'шифр',
+  'ключ',
+  'слабость',
+  'уязвимость',
+  'знание',
+  'секрет',
+  'код',
+]);
+
+/**
+ * Притягивает перефразированную моделью уязвимость enemy.weaknessClue к точной строке из массива clues.
+ */
+export function resolveCanonicalWeaknessClue(
+  rawWeaknessClue: string | null | undefined,
+  clues?: readonly string[],
+): string | undefined {
+  const trimmed = typeof rawWeaknessClue === 'string' ? rawWeaknessClue.trim() : '';
+  if (!trimmed) {
+    return undefined;
+  }
+  if (!clues || clues.length === 0) {
+    return trimmed;
+  }
+
+  const normRaw = normalizeMatchText(trimmed);
+  if (!normRaw) {
+    return trimmed;
+  }
+
+  for (const clue of clues) {
+    if (normalizeMatchText(clue) === normRaw) {
+      return clue;
+    }
+  }
+
+  let bestContainmentClue: string | null = null;
+  let bestContainmentLen = -1;
+  for (const clue of clues) {
+    const normClue = normalizeMatchText(clue);
+    if (!normClue || normClue.length < 4) continue;
+    if (normRaw.includes(normClue) || normClue.includes(normRaw)) {
+      if (normClue.length > bestContainmentLen) {
+        bestContainmentLen = normClue.length;
+        bestContainmentClue = clue;
+      }
+    }
+  }
+  if (bestContainmentClue) {
+    return bestContainmentClue;
+  }
+
+  const rawTokens = tokenizeMatchWords(normRaw);
+  if (rawTokens.length === 0) {
+    return trimmed;
+  }
+
+  let bestScore = 0;
+  let bestMatches = 0;
+  let bestLength = -1;
+  let bestCandidate: string | null = null;
+
+  for (const clue of clues) {
+    const normClue = normalizeMatchText(clue);
+    const allClueTokens = tokenizeMatchWords(normClue);
+    if (allClueTokens.length === 0) continue;
+
+    const significantTokens = allClueTokens.filter((t) => !CLUE_FILLER_TOKENS.has(t));
+    const tokensToCheck =
+      significantTokens.length > 0 ? significantTokens : allClueTokens;
+
+    let matched = 0;
+    for (const ct of tokensToCheck) {
+      if (rawTokens.some((rt) => tokensSemanticallyMatch(ct, rt))) {
+        matched += 1;
+      }
+    }
+
+    const score = matched / tokensToCheck.length;
+    const isStrongMatch =
+      score >= 0.5 &&
+      (matched >= 2 || score >= 0.8 || (tokensToCheck.length === 1 && matched === 1));
+
+    if (
+      isStrongMatch &&
+      (score > bestScore ||
+        (score === bestScore &&
+          (matched > bestMatches ||
+            (matched === bestMatches && normClue.length > bestLength))))
+    ) {
+      bestScore = score;
+      bestMatches = matched;
+      bestLength = normClue.length;
+      bestCandidate = clue;
+    }
+  }
+
+  return bestCandidate ?? trimmed;
+}
+
 const TRAP_HINT_REGEX =
   /ловуш|западн|капкан|шлюз|маятник|газ|яд|обвал|пропаст|бездн|шип|плит|механизм|водоворот|trap|pit|gas|pendulum/i;
 
@@ -2214,12 +2523,17 @@ export function resolveOutcomeEngraving(
 
 /**
  * Формирует универсальный краткий параграф-некролог без контекста сеттинга
- * для гибели от врага (в раундах боя или при попытке отступления).
+ * для гибели от врага (в раундах боя, при попытке отступления или от финального босса кульминации).
  */
 export function buildCombatDefeatNecrologue(
   combat: CombatState,
   paragraphNumber: number,
-  options?: { readonly illustrationUrl?: string },
+  options?: {
+    readonly illustrationUrl?: string;
+    readonly visitedCount?: number;
+    readonly isFinalBoss?: boolean;
+    readonly isOfflineChronicleHero?: boolean;
+  },
 ): StoryParagraph {
   const combatHistory = Array.isArray(combat.history) ? combat.history : [];
   const lastRound =
@@ -2243,16 +2557,41 @@ export function buildCombatDefeatNecrologue(
       ? combat.round
       : 1;
 
-  const template = diedWhileFleeing
-    ? UNIVERSAL_COMBAT_NECROLOGUES[2]
-    : UNIVERSAL_COMBAT_NECROLOGUES[
-        Math.abs(paragraphNumber + roundCount + enemyName.length) % 2
-      ] ?? UNIVERSAL_COMBAT_NECROLOGUES[0];
+  const isCulminationBoss =
+    !diedWhileFleeing &&
+    (options?.isFinalBoss ??
+      isFinalBossEnemy(combat.enemy, { visitedCount: options?.visitedCount }));
+
+  const title = isCulminationBoss
+    ? CULMINATION_BOSS_NECROLOGUE.title
+    : (
+        diedWhileFleeing
+          ? UNIVERSAL_COMBAT_NECROLOGUES[2]
+          : UNIVERSAL_COMBAT_NECROLOGUES[
+              Math.abs(paragraphNumber + roundCount + enemyName.length) % 2
+            ] ?? UNIVERSAL_COMBAT_NECROLOGUES[0]
+      ).title;
+
+  const content = isCulminationBoss
+    ? [
+        ...CULMINATION_BOSS_NECROLOGUE.buildParagraphs(enemyName, {
+          isOfflineChronicleHero: Boolean(options?.isOfflineChronicleHero),
+        }),
+      ]
+    : [
+        ...(
+          diedWhileFleeing
+            ? UNIVERSAL_COMBAT_NECROLOGUES[2]
+            : UNIVERSAL_COMBAT_NECROLOGUES[
+                Math.abs(paragraphNumber + roundCount + enemyName.length) % 2
+              ] ?? UNIVERSAL_COMBAT_NECROLOGUES[0]
+        ).buildParagraphs(enemyName),
+      ];
 
   return {
     number: paragraphNumber,
-    title: template.title,
-    content: [...template.buildParagraphs(enemyName)],
+    title,
+    content,
     choices: [],
     isEnding: 'defeat',
     endingCause: 'combat_defeat',
@@ -2299,6 +2638,7 @@ export function createInitialGameState(
     usedClues: [],
     heroOrigin: resolvedOrigin,
     originAbilityUsed: false,
+    finalBossDefeated: false,
     adventureMetrics: createEmptyAdventureMetrics(),
     updatedAt: new Date().toISOString(),
   };
@@ -3938,6 +4278,7 @@ export function normalizeLoadedGameState(state: GameState): GameState {
     usedClues,
     heroOrigin,
     originAbilityUsed: Boolean(state.originAbilityUsed),
+    finalBossDefeated: Boolean(state.finalBossDefeated),
     adventureMetrics,
   };
 }

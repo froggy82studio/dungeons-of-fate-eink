@@ -69,6 +69,8 @@ export const DEFAULT_OFFLINE_BOOK_VALIDATION_OPTIONS: Required<OfflineBookValida
   minParagraphBlocks: 2,
   minAvgParagraphLength: 650,
   minEndingLength: 950,
+  enforceMandatoryFinalBoss: true,
+  minBossDepth: 55,
 };
 
 function normalizePhraseKey(raw: string): string {
@@ -1255,6 +1257,80 @@ export function validateOfflineBookGraph(
         }
       : null;
 
+  // Проверка обязательности главного финального босса кульминации (canFlee === false, непустая weaknessClue,
+  // глубина >= minBossDepth) и невозможности обойти его на пути от § 1 к любому победному финалу.
+  const collectReachableWithoutNode = (excludedNode: number): Set<number> => {
+    const reached = new Set<number>();
+    if (!validParagraphIds.has(1) || excludedNode === 1) {
+      return reached;
+    }
+    const q: number[] = [1];
+    reached.add(1);
+    let head = 0;
+    while (head < q.length) {
+      const curr = q[head++];
+      for (const edge of adjacency.get(curr) ?? []) {
+        if (edge.to === excludedNode) continue;
+        if (!reached.has(edge.to)) {
+          reached.add(edge.to);
+          q.push(edge.to);
+        }
+      }
+    }
+    return reached;
+  };
+
+  const bossCandidates = paragraphEntries
+    .map(({ paragraph }) => {
+      const depth = minDist.get(paragraph.number);
+      const hasValidBoss =
+        Boolean(paragraph.enemy) &&
+        paragraph.enemy?.canFlee === false &&
+        Boolean(paragraph.enemy?.weaknessClue?.trim()) &&
+        depth !== undefined &&
+        depth >= cfg.minBossDepth;
+      return hasValidBoss ? { number: paragraph.number, depth: depth! } : null;
+    })
+    .filter((item): item is { number: number; depth: number } => item !== null)
+    .sort((a, b) => b.depth - a.depth || b.number - a.number);
+
+  let finalBossParagraph: number | null = null;
+  let bossBypassVictoryEndings: number[] = [];
+
+  if (bossCandidates.length > 0) {
+    for (const candidate of bossCandidates) {
+      const reachedWithoutBoss = collectReachableWithoutNode(candidate.number);
+      const bypass = victoryEndings.filter((v) => reachedWithoutBoss.has(v));
+      if (bypass.length === 0) {
+        finalBossParagraph = candidate.number;
+        bossBypassVictoryEndings = [];
+        break;
+      }
+    }
+    if (finalBossParagraph === null) {
+      const primaryCandidate = bossCandidates[0]!;
+      finalBossParagraph = primaryCandidate.number;
+      const reachedWithoutBoss = collectReachableWithoutNode(primaryCandidate.number);
+      bossBypassVictoryEndings = victoryEndings.filter((v) =>
+        reachedWithoutBoss.has(v),
+      );
+    }
+  } else {
+    bossBypassVictoryEndings = [...victoryEndings];
+  }
+
+  if (cfg.enforceMandatoryFinalBoss) {
+    if (finalBossParagraph === null) {
+      errors.push(
+        `Отсутствует обязательный главный босс кульминации (canFlee: false и непустая weaknessClue) на глубине >= ${cfg.minBossDepth} шагов.`,
+      );
+    } else if (bossBypassVictoryEndings.length > 0) {
+      errors.push(
+        `Финальный босс § ${finalBossParagraph} можно обойти: при удалении его узла остаются достижимыми победные финалы § ${bossBypassVictoryEndings.join(', § ')}.`,
+      );
+    }
+  }
+
   // Контроль художественной насыщенности и живого книжного ритма (Спецификация 012, T134)
   let totalTextLength = 0;
   let minParagraphLength = paragraphsCount > 0 ? Number.POSITIVE_INFINITY : 0;
@@ -1335,6 +1411,8 @@ export function validateOfflineBookGraph(
       trapEndings,
       culminationDefeatEndings,
       culminationDepthRange,
+      finalBossParagraph,
+      bossBypassVictoryEndings,
       totalCombats,
       coveredEnemyTraits,
       missingEnemyTraits,

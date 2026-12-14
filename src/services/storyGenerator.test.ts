@@ -1742,4 +1742,213 @@ test('Улики и роли летописи в AI-промпте: лимит 1
   assert.equal(normalizedBoss.enemy?.weaknessClue, 'Шифр Вороньей Башни');
 });
 
+test('Пятиактный план (StoryActsPlan) и защиты кульминации в storyGenerator: generateStoryActsPlan, промпт, уязвимость и софтлок', async () => {
+  const {
+    ACTS_PLAN_RESPONSE_SCHEMA,
+    buildActsPlanPrompt,
+    buildFallbackStoryActsPlan,
+    generateStoryActsPlan,
+    normalizeStoryActsPlan,
+  } = await import('./storyGenerator');
+
+  assert.ok(ACTS_PLAN_RESPONSE_SCHEMA.required?.includes('finalBoss'));
+  assert.ok(GAMEBOOK_SYSTEM_PROMPT.includes('НЕПРЕРЫВНОСТЬ ПЕРЕХОДОВ'));
+  assert.ok(GAMEBOOK_SYSTEM_PROMPT.includes('ЖИВАЯ ПРЯМАЯ РЕЧЬ NPC'));
+
+  const passport = {
+    id: 'ai-sky-bastion',
+    title: 'Обсерватория Белой Звезды',
+    premise: 'Пробраться в ледяную обсерваторию и остановить лорда астрономов.',
+  };
+
+  const fallbackPlan = buildFallbackStoryActsPlan(passport, 'pathfinder');
+  assert.ok(fallbackPlan.heroBackstory.includes('следопыт'));
+  assert.equal(fallbackPlan.heroBackstory.includes('Ночных Фонарей'), false);
+
+  const planPrompt = buildActsPlanPrompt(passport, 'duelist');
+  assert.ok(planPrompt.includes('Обсерватория Белой Звезды'));
+
+  const partialNormalized = normalizeStoryActsPlan(
+    { finalBoss: '  Магистр Ворн  ', keyClue: '' },
+    passport,
+    'duelist',
+  );
+  assert.equal(partialNormalized.finalBoss, 'Магистр Ворн');
+  assert.equal(partialNormalized.keyClue, fallbackPlan.keyClue);
+
+  // generateStoryActsPlan: переключение модели при 404/429 и нормализация JSON
+  resetCachedStoryModelForTests();
+  const storage = createMemoryStorage();
+  setStoredCustomApiKey('AIzaSyActsPlanKey123', storage);
+  const triedModels: string[] = [];
+  const generatedPlan = await generateStoryActsPlan({
+    questPassport: passport,
+    heroOrigin: 'mage_apprentice',
+    storage,
+    client: {
+      models: {
+        generateContent: async ({ model }) => {
+          triedModels.push(model);
+          if (model === 'gemini-3.8-flash') {
+            throw new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}');
+          }
+          return {
+            text: JSON.stringify({
+              startingLocation: 'Заснеженный трактир «Три Совы» у подножия пика',
+              heroBackstory: 'Вы — бывший ученик звёздной школы, поклявшийся вернуть украденную астролябию.',
+              keyClue: 'Шифр Лунного Зеркала',
+              midGuardian: 'Капитан ледяной стражи Керн',
+              finalBoss: 'Магистр Ворн, Звездочёт Бездны',
+              victoryCondition: 'Победить Магистра Ворна и остановить линзу обсерватории',
+            }),
+          };
+        },
+      },
+    },
+  });
+  assert.deepEqual(triedModels, ['gemini-3.8-flash', 'gemini-4-hydrogen']);
+  assert.equal(generatedPlan.finalBoss, 'Магистр Ворн, Звездочёт Бездны');
+  assert.equal(generatedPlan.keyClue, 'Шифр Лунного Зеркала');
+  resetCachedStoryModelForTests();
+
+  // buildTurnPromptFromState / buildTurnPrompt: передаёт провизию, actsPlan, СТАТУС ФИНАЛЬНОГО БОССА и ПОДСТРАХОВКУ ОТ СОФТЛОКА
+  const exhaustedState = {
+    ...createInitialGameState({ ...passport, actsPlan: generatedPlan }, undefined, 'duelist'),
+    hero: {
+      skill: { current: 9, max: 9 },
+      stamina: { current: 5, max: 20 },
+      luck: { current: 8, max: 8 },
+      gold: 0,
+      provisions: 0,
+    },
+    clues: ['Шифр Лунного Зеркала'],
+    finalBossDefeated: false,
+    history: Array.from({ length: 54 }, (_, idx) => ({
+      number: idx + 1,
+      summary: `Шаг ${idx + 1}`,
+      choiceMade: `Выбор ${idx + 1}`,
+    })),
+  };
+  const exhaustedPrompt = buildTurnPrompt(
+    buildTurnPromptFromState(exhaustedState, {
+      chosenActionText: 'Подняться к куполу обсерватории',
+      targetParagraph: 410,
+    }),
+  );
+  assert.ok(exhaustedPrompt.includes('Провизия: 0 порц.'));
+  assert.ok(exhaustedPrompt.includes('СТАТУС ФИНАЛЬНОГО БОССА'));
+  assert.ok(exhaustedPrompt.includes('Магистр Ворн, Звездочёт Бездны'));
+  assert.ok(exhaustedPrompt.includes('ПОДСТРАХОВКА ОТ СОФТЛОКА'));
+
+  // normalizeGeneratedParagraph:
+  // 1) Притягивание перефразированной weaknessClue к точной строке из clues
+  const snappedBoss = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 410,
+      text: 'Магистр Ворн преграждает путь.',
+      enemy: {
+        name: 'Магистр Ворн, Звездочёт Бездны',
+        skill: 11,
+        stamina: 14,
+        trait: 'armored',
+        weaknessClue: 'Лунного Зеркала (шифр)',
+        canFlee: false,
+      },
+      choices: [{ id: 'c1', targetParagraph: 420, label: 'Сразиться', type: 'combat' }],
+      isVictory: false,
+    },
+    {
+      visitedCount: 56,
+      narrativeMode: 'ACTION_ALLOWED',
+      paragraphsSinceLastCombat: 3,
+      clues: ['Шифр Лунного Зеркала'],
+      actsPlan: generatedPlan,
+      finalBossDefeated: false,
+      playerStamina: 14,
+      playerProvisions: 1,
+    },
+  );
+  assert.equal(snappedBoss.enemy?.weaknessClue, 'Шифр Лунного Зеркала');
+  assert.equal(snappedBoss.enemy?.skill, 11);
+  assert.equal(snappedBoss.enemy?.stamina, 14);
+  assert.equal(snappedBoss.enemy?.trait, 'armored');
+
+  // 2) Кап босса при отсутствии подходящей улики и критическом истощении (stamina <= 6, provisions === 0) на шаге 55+
+  const softlockCappedBoss = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 411,
+      text: 'Измождённый герой сталкивается со стражем купола.',
+      enemy: {
+        name: 'Магистр Ворн, Звездочёт Бездны',
+        skill: 11,
+        stamina: 14,
+        trait: 'regenerating',
+        weaknessClue: 'Неизвестная улика',
+        canFlee: false,
+      },
+      choices: [{ id: 'c1', targetParagraph: 420, label: 'Драться до конца', type: 'combat' }],
+      isVictory: false,
+    },
+    {
+      visitedCount: 56,
+      narrativeMode: 'ACTION_ALLOWED',
+      paragraphsSinceLastCombat: 3,
+      clues: ['Другая зацепка'],
+      actsPlan: generatedPlan,
+      finalBossDefeated: false,
+      playerStamina: 5,
+      playerProvisions: 0,
+    },
+  );
+  assert.equal(softlockCappedBoss.enemy?.skill, 10);
+  assert.equal(softlockCappedBoss.enemy?.stamina, 10);
+  assert.equal(softlockCappedBoss.enemy?.trait, undefined);
+
+  // 3) Блокировка isVictory: true пока finalBossDefeated === false при наличии actsPlan.finalBoss
+  const prematureVictoryBlocked = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 415,
+      text: 'Звёздный зал затихает.',
+      choices: [],
+      isVictory: true,
+      endingCause: 'victory',
+    },
+    {
+      visitedCount: 60,
+      actsPlan: generatedPlan,
+      finalBossDefeated: false,
+    },
+  );
+  assert.equal(prematureVictoryBlocked.isEnding, null);
+  assert.ok(prematureVictoryBlocked.choices.length >= 2);
+
+  // 4) Очистка повторного финального босса при finalBossDefeated === true и разрешение победы
+  const suppressedBossParagraph = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 425,
+      text: 'Эхо поверженного магистра растворяется в морозном воздухе.',
+      enemy: {
+        name: 'Магистр Ворн',
+        skill: 11,
+        stamina: 14,
+        canFlee: true,
+      },
+      choices: [{ id: 'c1', targetParagraph: 430, label: 'Выйти к шпилю', type: 'combat' }],
+      isVictory: true,
+      endingCause: 'victory',
+    },
+    {
+      visitedCount: 61,
+      narrativeMode: 'ACTION_ALLOWED',
+      paragraphsSinceLastCombat: 3,
+      actsPlan: generatedPlan,
+      finalBossDefeated: true,
+    },
+  );
+  assert.equal(suppressedBossParagraph.enemy, undefined);
+  assert.equal(suppressedBossParagraph.isEnding, 'victory');
+  assert.equal(suppressedBossParagraph.choices.length, 0);
+});
+
+
 
