@@ -16,9 +16,11 @@ import {
   computeEquipmentBonuses,
   ENEMY_TRAIT_INFO,
   FLEE_COMBAT_STAMINA_PENALTY,
+  formatConsumableEffectSummary,
   getCombatScrollsFromInventory,
   hasClue,
   HERO_ORIGINS,
+  resolveConsumableEffects,
 } from '../utils/gameEngine';
 import { DiceRoller } from './DiceRoller';
 
@@ -34,6 +36,7 @@ export interface CombatSheetProps {
   readonly onResolveRound: () => void;
   readonly onTestLuckInCombat: () => void;
   readonly onUseCombatScroll?: (scrollName: string) => void;
+  readonly onUseConsumableItem?: (itemName: string) => void;
   readonly onFleeCombat?: () => void;
   readonly onProceedAfterFlee?: (targetParagraph: number) => void;
   readonly onLuckyRerollRound?: () => void;
@@ -54,6 +57,7 @@ export function CombatSheet({
   onResolveRound,
   onTestLuckInCombat,
   onUseCombatScroll,
+  onUseConsumableItem,
   onFleeCombat,
   onProceedAfterFlee,
   onLuckyRerollRound,
@@ -68,6 +72,17 @@ export function CombatSheet({
   const isEnemyDefeated = enemy.stamina <= 0 || status === 'victory';
   const hasFled = status === 'fled' && !isHeroDead;
   const availableScrolls = getCombatScrollsFromInventory(inventory);
+  const combatConsumables = inventory
+    .map((item) => {
+      const effect = resolveConsumableEffects(item);
+      if (!effect || !effect.combatUsable) return null;
+      const canHeal =
+        ((effect.staminaDelta ?? 0) > 0 && hero.stamina.current < hero.stamina.max) ||
+        ((effect.luckDelta ?? 0) > 0 && hero.luck.current < hero.luck.max) ||
+        ((effect.skillDelta ?? 0) > 0 && hero.skill.current < hero.skill.max);
+      return { item, effect, canHeal };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
   const equipBonuses = computeEquipmentBonuses(inventory, equippedGear);
   const unarmedPenalty =
@@ -298,10 +313,11 @@ export function CombatSheet({
                   <button
                     key={`${scroll.name}-${idx}`}
                     type="button"
+                    disabled={isLoadingNextParagraph}
                     onClick={() => onUseCombatScroll?.(scroll.name)}
                     data-testid={`use-combat-scroll-${scroll.id}`}
-                    data-eink-choice-available="true"
-                    className="w-full min-h-12 px-3 py-2 border-2 border-[#000000] bg-[#FFFFFF] text-[#000000] cursor-pointer text-left flex flex-wrap items-center justify-between gap-1.5"
+                    data-eink-choice-available={!isLoadingNextParagraph ? 'true' : undefined}
+                    className="w-full min-h-12 px-3 py-2 border-2 border-[#000000] bg-[#FFFFFF] text-[#000000] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-left flex flex-wrap items-center justify-between gap-1.5"
                   >
                     <span className="font-[var(--font-display)] text-xs uppercase tracking-wider font-bold">
                       ✦ {scroll.name}
@@ -319,6 +335,36 @@ export function CombatSheet({
                 Боевые свитки (0)
               </span>
               <span className="italic">нет в рюкзаке</span>
+            </div>
+          )}
+
+          {combatConsumables.length > 0 && onUseConsumableItem && (
+            <div className="pt-1.5 border-t border-[#000000] space-y-1">
+              <div className="font-[var(--font-display)] text-[11px] uppercase tracking-wider text-[#000000] font-bold">
+                Боевые эликсиры ({combatConsumables.length}):
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {combatConsumables.map(({ item, effect, canHeal }) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={!canHeal || isLoadingNextParagraph}
+                    onClick={() => onUseConsumableItem(item.name)}
+                    data-testid={`combat-use-consumable-${item.id}`}
+                    data-eink-choice-available={
+                      canHeal && !isLoadingNextParagraph ? 'true' : undefined
+                    }
+                    className="w-full min-h-11 px-3 py-1.5 border-2 border-[#000000] bg-[#FFFFFF] text-[#000000] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-left flex flex-wrap items-center justify-between gap-1.5"
+                  >
+                    <span className="font-[var(--font-display)] text-xs uppercase tracking-wider font-bold">
+                      ► {item.name}
+                    </span>
+                    <span className="font-mono text-[11px] text-[#404040]">
+                      [{formatConsumableEffectSummary(effect)}]
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>

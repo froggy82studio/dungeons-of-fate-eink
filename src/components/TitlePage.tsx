@@ -564,7 +564,7 @@ export function TitlePage({
 
   return (
     <div className="min-h-eink-screen bg-[#FFFFFF] text-[#000000] pt-2.5 pb-28 px-3">
-      <div className="w-full max-w-[536px] mx-auto flex flex-col gap-3">
+      <div className="w-full max-w-[680px] mx-auto flex flex-col gap-3">
         {/* Верхний колонтитул с определением модели E-Ink и статусом ключа Gemini */}
         <header className="pb-2 border-b-2 border-[#000000] flex flex-wrap items-center justify-between gap-2">
           <div
@@ -1601,7 +1601,7 @@ export function TitlePage({
         data-testid="start-book-cta-bar"
         className="fixed bottom-0 inset-x-0 z-30 bg-[#FFFFFF] border-t-4 border-double border-[#000000] px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       >
-        <div className="w-full max-w-[536px] mx-auto space-y-1">
+        <div className="w-full max-w-[680px] mx-auto space-y-1">
           <button
             type="button"
             onClick={handleStartBook}
@@ -1613,9 +1613,6 @@ export function TitlePage({
               ? 'Набирается гранка § 1...'
               : '► Открыть книгу → § 1'}
           </button>
-          <p className="text-[10px] text-center text-[#404040] leading-tight">
-            Боковые кнопки и края экрана: листание • Нижняя кнопка: назад
-          </p>
         </div>
       </div>
 

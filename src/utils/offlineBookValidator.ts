@@ -475,6 +475,255 @@ function computeMinDistinctCluesToVictories(
 }
 
 /**
+ * Проверяет существование хотя бы одного единого ресурсно-согласованного маршрута от § 1
+ * до любого победного финала, вдоль которого одновременно выполняются все встреченные
+ * требования по уликам (requiredClue), предметам (requiredItem / consumedItems) и золоту (requiredGold / consumedGold).
+ */
+export function canReachAnyVictoryWithJointResources(
+  victoryEndings: readonly number[],
+  paragraphsMap: Readonly<Record<number, StoryParagraph>>,
+  adjacency: ReadonlyMap<number, readonly OutgoingEdge[]>,
+): { readonly feasible: boolean; readonly reachedVictoryParagraph: number | null } {
+  const startParagraph = paragraphsMap[1];
+  if (!startParagraph || victoryEndings.length === 0) {
+    return { feasible: false, reachedVictoryParagraph: null };
+  }
+
+  const victorySet = new Set<number>(victoryEndings);
+
+  // Обратный BFS от победных финалов, чтобы отсекать тупиковые ветки и вести поиск к победе
+  const reverseAdj = new Map<number, number[]>();
+  for (const [src, edges] of adjacency.entries()) {
+    for (const edge of edges) {
+      const parents = reverseAdj.get(edge.to) ?? [];
+      parents.push(src);
+      reverseAdj.set(edge.to, parents);
+    }
+  }
+  const distToVictory = new Map<number, number>();
+  const revQueue: number[] = [];
+  for (const v of victorySet) {
+    distToVictory.set(v, 0);
+    revQueue.push(v);
+  }
+  let revHead = 0;
+  let maxDistToVictory = 0;
+  while (revHead < revQueue.length) {
+    const curr = revQueue[revHead++];
+    const nextDist = (distToVictory.get(curr) ?? 0) + 1;
+    for (const prev of reverseAdj.get(curr) ?? []) {
+      if (!distToVictory.has(prev)) {
+        distToVictory.set(prev, nextDist);
+        if (nextDist > maxDistToVictory) {
+          maxDistToVictory = nextDist;
+        }
+        revQueue.push(prev);
+      }
+    }
+  }
+  if (!distToVictory.has(1)) {
+    return { feasible: false, reachedVictoryParagraph: null };
+  }
+
+  const clueKeyToBit = new Map<string, bigint>();
+  const itemKeyToBit = new Map<string, bigint>();
+
+  const registerClue = (rawKey?: string) => {
+    if (!rawKey) return;
+    if (!clueKeyToBit.has(rawKey)) {
+      clueKeyToBit.set(rawKey, 1n << BigInt(clueKeyToBit.size));
+    }
+  };
+  const registerItem = (rawKey?: string) => {
+    if (!rawKey) return;
+    if (!itemKeyToBit.has(rawKey)) {
+      itemKeyToBit.set(rawKey, 1n << BigInt(itemKeyToBit.size));
+    }
+  };
+
+  for (const edges of adjacency.values()) {
+    for (const edge of edges) {
+      registerClue(edge.requiredClueKey);
+      registerItem(edge.requiredItemKey);
+      for (const consumed of edge.consumedItemKeys ?? []) {
+        registerItem(consumed);
+      }
+    }
+  }
+
+  const applyNodeClues = (nodeId: number, clueMask: bigint): bigint => {
+    const effects = paragraphsMap[nodeId]?.effects;
+    if (!effects) return clueMask;
+    let next = clueMask;
+    for (const removed of effects.cluesRemoved ?? []) {
+      const bit = clueKeyToBit.get(normalizePhraseKey(removed));
+      if (bit !== undefined) next &= ~bit;
+    }
+    for (const added of effects.cluesAdded ?? []) {
+      const bit = clueKeyToBit.get(normalizePhraseKey(added));
+      if (bit !== undefined) next |= bit;
+    }
+    return next;
+  };
+
+  const applyNodeItems = (nodeId: number, itemMask: bigint): bigint => {
+    const effects = paragraphsMap[nodeId]?.effects;
+    if (!effects) return itemMask;
+    let next = itemMask;
+    for (const removed of effects.itemsRemoved ?? []) {
+      const bit = itemKeyToBit.get(normalizePhraseKey(removed));
+      if (bit !== undefined) next &= ~bit;
+    }
+    for (const added of effects.itemsAdded ?? []) {
+      const bit = itemKeyToBit.get(normalizePhraseKey(added));
+      if (bit !== undefined) next |= bit;
+    }
+    return next;
+  };
+
+  let starterItemsMask = 0n;
+  for (const starterKey of STARTER_GEAR_KEYS) {
+    const bit = itemKeyToBit.get(starterKey);
+    if (bit !== undefined) {
+      starterItemsMask |= bit;
+    }
+  }
+
+  const initialClues = applyNodeClues(1, 0n);
+  const initialItems = applyNodeItems(1, starterItemsMask);
+  const initialGold = Math.min(
+    1000,
+    Math.max(0, STARTER_GOLD + (startParagraph.effects?.goldDelta ?? 0)),
+  );
+
+  interface JointState {
+    readonly node: number;
+    readonly clueMask: bigint;
+    readonly itemMask: bigint;
+    readonly gold: number;
+  }
+
+  const acceptedPerNode = new Map<number, JointState[]>();
+  const tryAccept = (candidate: JointState): boolean => {
+    const list = acceptedPerNode.get(candidate.node) ?? [];
+    for (const prev of list) {
+      if (
+        (prev.clueMask & candidate.clueMask) === candidate.clueMask &&
+        (prev.itemMask & candidate.itemMask) === candidate.itemMask &&
+        prev.gold >= candidate.gold
+      ) {
+        return false;
+      }
+    }
+    // Вытесняем более слабые состояния, которые полностью доминируются новым
+    const filtered = list.filter(
+      (prev) =>
+        !(
+          (candidate.clueMask & prev.clueMask) === prev.clueMask &&
+          (candidate.itemMask & prev.itemMask) === prev.itemMask &&
+          candidate.gold >= prev.gold
+        ),
+    );
+    if (filtered.length >= 64) {
+      return false;
+    }
+    filtered.push(candidate);
+    acceptedPerNode.set(candidate.node, filtered);
+    return true;
+  };
+
+  const buckets: JointState[][] = Array.from(
+    { length: maxDistToVictory + 1 },
+    () => [],
+  );
+  const initialState: JointState = {
+    node: 1,
+    clueMask: initialClues,
+    itemMask: initialItems,
+    gold: initialGold,
+  };
+  tryAccept(initialState);
+  let minBucket = distToVictory.get(1) ?? 0;
+  buckets[minBucket].push(initialState);
+
+  let expansions = 0;
+  const maxExpansions = 100_000;
+
+  while (minBucket <= maxDistToVictory && expansions < maxExpansions) {
+    const bucket = buckets[minBucket];
+    if (!bucket || bucket.length === 0) {
+      minBucket += 1;
+      continue;
+    }
+
+    const curr = bucket.pop()!;
+    expansions += 1;
+    if (victorySet.has(curr.node)) {
+      return { feasible: true, reachedVictoryParagraph: curr.node };
+    }
+
+    for (const edge of adjacency.get(curr.node) ?? []) {
+      const targetDist = distToVictory.get(edge.to);
+      if (targetDist === undefined) {
+        continue;
+      }
+      if (edge.requiredClueKey) {
+        const bit = clueKeyToBit.get(edge.requiredClueKey);
+        if (bit !== undefined && (curr.clueMask & bit) === 0n) {
+          continue;
+        }
+      }
+      if (edge.requiredItemKey) {
+        const bit = itemKeyToBit.get(edge.requiredItemKey);
+        if (bit !== undefined && (curr.itemMask & bit) === 0n) {
+          continue;
+        }
+      }
+      if ((edge.requiredGold ?? 0) > curr.gold) {
+        continue;
+      }
+
+      let nextItems = curr.itemMask;
+      for (const consumed of edge.consumedItemKeys ?? []) {
+        const bit = itemKeyToBit.get(consumed);
+        if (bit !== undefined) {
+          nextItems &= ~bit;
+        }
+      }
+
+      const goldAfterSpend = Math.max(
+        0,
+        curr.gold - Math.max(0, edge.consumedGold ?? 0),
+      );
+      const nextGold = Math.min(
+        1000,
+        Math.max(
+          0,
+          goldAfterSpend + (paragraphsMap[edge.to]?.effects?.goldDelta ?? 0),
+        ),
+      );
+      const nextClues = applyNodeClues(edge.to, curr.clueMask);
+      nextItems = applyNodeItems(edge.to, nextItems);
+
+      const nextState: JointState = {
+        node: edge.to,
+        clueMask: nextClues,
+        itemMask: nextItems,
+        gold: nextGold,
+      };
+      if (tryAccept(nextState)) {
+        buckets[targetDist].push(nextState);
+        if (targetDist < minBucket) {
+          minBucket = targetDist;
+        }
+      }
+    }
+  }
+
+  return { feasible: false, reachedVictoryParagraph: null };
+}
+
+/**
  * Проверяет граф полной офлайн-книги по всем требованиям Спецификации 008.
  */
 export function validateOfflineBookGraph(
@@ -1156,6 +1405,26 @@ export function validateOfflineBookGraph(
         .slice(0, 5)
         .join('; ')}`,
     );
+  }
+
+  // Проверка совместной достижимости хотя бы одного победного финала по единому ресурсному маршруту
+  if (
+    victoryEndings.length > 0 &&
+    validParagraphIds.has(1) &&
+    unobtainableRequiredItems.length === 0 &&
+    unobtainableRequiredClues.length === 0 &&
+    unaffordableGoldChoices.length === 0
+  ) {
+    const jointCheck = canReachAnyVictoryWithJointResources(
+      victoryEndings,
+      book.paragraphsMap,
+      adjacency,
+    );
+    if (!jointCheck.feasible) {
+      errors.push(
+        'Ни один победный финал не достижим по единому ресурсно-согласованному пути от § 1 (требуемые улики, предметы или золото несовместимы на одном маршруте).',
+      );
+    }
   }
 
   // Проверка количества боёв и покрытия всех 4 черт врагов

@@ -3,7 +3,7 @@
  * Особенности:
  * - строгий монохром (#FFFFFF / #F2F2F2 / #000000) без масок и прозрачности;
  * - динамический кегль [16, 18, 20, 22, 24] с интерлиньяжем 1.65 и жестом Pinch-to-Zoom;
- * - безопасные поля px-[28px] и невидимые 24px боковые зоны листания на 80% экрана;
+ * - компактные поля px-3 (12px) и невидимые 12px боковые зоны листания на 80% экрана;
  * - разметка доступных переходов [data-eink-choice-available="true"] для аппаратных клавиш.
  */
 
@@ -52,6 +52,7 @@ export interface ParagraphViewProps {
   readonly onConfirmPendingStatCheck?: () => void;
   readonly onLuckyRerollCheck?: () => void;
   readonly onStartCombat?: () => void;
+  readonly onConsumeProvision?: () => void;
   readonly onRetryGeneration: () => void;
   readonly onRequestKeySelection?: () => void;
   readonly onRestartBook?: () => void;
@@ -120,6 +121,7 @@ export function ParagraphView({
   onConfirmPendingStatCheck,
   onLuckyRerollCheck,
   onStartCombat,
+  onConsumeProvision,
   onRetryGeneration,
   onRequestKeySelection,
   onRestartBook,
@@ -174,14 +176,14 @@ export function ParagraphView({
 
   return (
     <article
-      className="relative w-full flex flex-col justify-between gap-2.5 px-[28px]"
+      className="relative w-full flex flex-col justify-between gap-2.5 px-3"
       aria-label={`Параграф ${paragraph.number}`}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}
     >
-      {/* Невидимые 24px боковые сенсорные зоны для мгновенного листания на 80% экрана */}
+      {/* Невидимые 12px боковые сенсорные зоны для мгновенного листания на 80% экрана */}
       {onEdgeTapPageStep && (
         <>
           <button
@@ -190,7 +192,7 @@ export function ParagraphView({
             aria-label="Листнуть страницу назад"
             data-testid="eink-edge-tap-backward"
             onClick={() => onEdgeTapPageStep('backward')}
-            className="absolute inset-y-0 left-0 w-6 bg-transparent border-0 p-0 cursor-pointer z-10"
+            className="absolute inset-y-0 left-0 w-3 bg-transparent border-0 p-0 cursor-pointer z-10"
           />
           <button
             type="button"
@@ -198,7 +200,7 @@ export function ParagraphView({
             aria-label="Листнуть страницу вперёд"
             data-testid="eink-edge-tap-forward"
             onClick={() => onEdgeTapPageStep('forward')}
-            className="absolute inset-y-0 right-0 w-6 bg-transparent border-0 p-0 cursor-pointer z-10"
+            className="absolute inset-y-0 right-0 w-3 bg-transparent border-0 p-0 cursor-pointer z-10"
           />
         </>
       )}
@@ -458,6 +460,15 @@ export function ParagraphView({
                   </span>
                 )}
               </div>
+              {paragraph.enemy.weaknessClue?.trim() &&
+                hasClue(gameState.clues ?? [], paragraph.enemy.weaknessClue.trim()) && (
+                  <div
+                    data-testid="paragraph-enemy-weakness-known"
+                    className="text-[11px] font-bold text-[#000000] leading-snug"
+                  >
+                    ✦ Известна уязвимость: «{paragraph.enemy.weaknessClue.trim()}» (+1 к атаке, снимает броню и регенерацию)
+                  </div>
+                )}
               {typeof combatVictoryTarget === 'number' && (
                 <div
                   className="text-[11px] font-mono text-[#404040]"
@@ -566,6 +577,29 @@ export function ParagraphView({
           </div>
         )}
       </div>
+
+      {/* Быстрый приём провизии при критически низкой Выносливости (≤ 6) вне боя */}
+      {!paragraph.isEnding &&
+        gameState.phase !== 'combat' &&
+        gameState.hero.stamina.current <= 6 &&
+        gameState.hero.stamina.current > 0 &&
+        gameState.hero.provisions > 0 &&
+        onConsumeProvision && (
+          <div className="bg-[#F2F2F2] border-2 border-[#000000] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-[#000000]">
+              Мало сил ({gameState.hero.stamina.current}/{gameState.hero.stamina.max}) · Провизия: {gameState.hero.provisions} порц.
+            </span>
+            <button
+              type="button"
+              onClick={onConsumeProvision}
+              disabled={isLoadingNextParagraph}
+              data-testid="inline-low-stamina-provision-button"
+              className="px-3 py-1.5 min-h-10 bg-[#EAEAEA] border-2 border-[#000000] text-[#000000] font-[var(--font-display)] text-[11px] font-bold uppercase tracking-wider cursor-pointer disabled:opacity-50"
+            >
+              ► Съесть провизию (+4 Выносл.)
+            </button>
+          </div>
+        )}
 
       {/* Варианты переходов или финал книги */}
       {(paragraph.isEnding === 'victory' ||

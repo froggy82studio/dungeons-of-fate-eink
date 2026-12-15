@@ -16,12 +16,14 @@ import type {
 import {
   computeEquipmentBonuses,
   createDefaultEquippedGear,
+  formatConsumableEffectSummary,
   HERO_ORIGINS,
   inferItemModifiers,
   MAX_CHRONICLE_KEY_FACTS,
   MAX_CLUES,
   MAX_EQUIPMENT_ARMOR_BONUS,
   PROVISION_HEAL_AMOUNT,
+  resolveConsumableEffects,
 } from '../utils/gameEngine';
 import { EngravedDieFace } from './DiceRoller';
 
@@ -33,6 +35,7 @@ export interface AdventurerSheetProps {
   readonly phase: GamePhase;
   readonly isCombatOngoing: boolean;
   readonly onConsumeProvision: () => void;
+  readonly onUseConsumableItem?: (itemName: string) => void;
   readonly bookTitle?: string;
   readonly heroOrigin?: HeroOriginId;
   readonly originAbilityUsed?: boolean;
@@ -131,6 +134,7 @@ export function AdventurerSheet({
   phase,
   isCombatOngoing,
   onConsumeProvision,
+  onUseConsumableItem,
   bookTitle,
   heroOrigin = 'duelist',
   originAbilityUsed = false,
@@ -167,13 +171,13 @@ export function AdventurerSheet({
       ? `${gear.armor} + ${gear.shield}`
       : gear.armor ?? gear.shield ?? 'Без брони';
   const weaponBonus = gear.weapon
-    ? (inferItemModifiers(gear.weapon)?.attackBonus ?? 0)
+    ? ((gear.weaponModifiers ?? inferItemModifiers(gear.weapon))?.attackBonus ?? 0)
     : 0;
   const armorSlotBonus = gear.armor
-    ? (inferItemModifiers(gear.armor)?.armorBonus ?? 0)
+    ? ((gear.armorModifiers ?? inferItemModifiers(gear.armor))?.armorBonus ?? 0)
     : 0;
   const shieldSlotBonus = gear.shield
-    ? (inferItemModifiers(gear.shield)?.armorBonus ?? 0)
+    ? ((gear.shieldModifiers ?? inferItemModifiers(gear.shield))?.armorBonus ?? 0)
     : 0;
   const defenseBonus = Math.min(
     MAX_EQUIPMENT_ARMOR_BONUS,
@@ -600,34 +604,81 @@ export function AdventurerSheet({
             >
               {inventory.map((item, idx) => {
                 const itemMods = item.modifiers ?? inferItemModifiers(item.name);
+                const consumableEffect = resolveConsumableEffects(item);
+                const canUseConsumable = Boolean(
+                  onUseConsumableItem &&
+                    consumableEffect &&
+                    isHeroAlive &&
+                    phase !== 'gameover' &&
+                    (!isInCombat || consumableEffect.combatUsable) &&
+                    (((consumableEffect.staminaDelta ?? 0) > 0 &&
+                      hero.stamina.current < hero.stamina.max) ||
+                      ((consumableEffect.luckDelta ?? 0) > 0 &&
+                        hero.luck.current < hero.luck.max) ||
+                      ((consumableEffect.skillDelta ?? 0) > 0 &&
+                        hero.skill.current < hero.skill.max)),
+                );
                 const isScroll = item.name.toLowerCase().includes('свиток');
-                let itemRoleLabel: string | null = null;
+                const badges: string[] = [];
                 if (isScroll) {
-                  itemRoleLabel = 'Свиток';
-                } else if ((itemMods?.luckThresholdBonus ?? 0) > 0) {
-                  itemRoleLabel = `+${itemMods!.luckThresholdBonus} Удача`;
-                } else if (item.isQuestItem) {
-                  itemRoleLabel = 'Квест';
+                  badges.push('Свиток');
+                }
+                if ((itemMods?.attackBonus ?? 0) > 0) {
+                  badges.push(`+${itemMods!.attackBonus} Атака`);
+                }
+                if ((itemMods?.armorBonus ?? 0) > 0) {
+                  badges.push(`+${itemMods!.armorBonus} Защита`);
+                }
+                if ((itemMods?.luckThresholdBonus ?? 0) > 0) {
+                  badges.push(`+${itemMods!.luckThresholdBonus} Удача`);
+                }
+                if (consumableEffect) {
+                  badges.push(formatConsumableEffectSummary(consumableEffect));
+                } else if (badges.length === 0 && item.isQuestItem) {
+                  badges.push('Квест');
                 }
 
                 return (
                   <li
                     key={item.id}
-                    className="px-2.5 py-1.5 flex items-start justify-between gap-1.5 leading-snug"
+                    className="px-2.5 py-1.5 flex items-start justify-between gap-2 leading-snug"
                   >
-                    <div className="min-w-0 break-words">
-                      <span className="font-mono text-[11px] text-[#404040] mr-1">
-                        {idx + 1}.
-                      </span>
-                      <span className="font-medium text-[#000000]">
-                        {item.name}
-                      </span>
+                    <div className="min-w-0 flex-1 break-words space-y-0.5">
+                      <div>
+                        <span className="font-mono text-[11px] text-[#404040] mr-1">
+                          {idx + 1}.
+                        </span>
+                        <span className="font-medium text-[#000000]">
+                          {item.name}
+                        </span>
+                      </div>
+                      {item.description && item.description !== 'Добавлено по сюжету' && (
+                        <div className="text-[10px] italic text-[#404040]">
+                          {item.description}
+                        </div>
+                      )}
                     </div>
-                    {itemRoleLabel && (
-                      <span className="font-[var(--font-display)] text-[9px] font-bold uppercase tracking-wider shrink-0 mt-0.5 px-1 border border-[#000000] bg-[#F2F2F2] text-[#000000]">
-                        {itemRoleLabel}
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center justify-end gap-1 shrink-0 mt-0.5">
+                      {badges.map((badge) => (
+                        <span
+                          key={badge}
+                          className="font-[var(--font-display)] text-[9px] font-bold uppercase tracking-wider px-1 border border-[#000000] bg-[#F2F2F2] text-[#000000] whitespace-nowrap"
+                        >
+                          {badge}
+                        </span>
+                      ))}
+                      {consumableEffect && onUseConsumableItem && (
+                        <button
+                          type="button"
+                          onClick={() => onUseConsumableItem(item.name)}
+                          disabled={!canUseConsumable}
+                          data-testid={`use-consumable-${item.id}`}
+                          className="px-2 py-0.5 min-h-7 border border-[#000000] bg-[#EAEAEA] text-[#000000] font-[var(--font-display)] text-[9px] font-bold uppercase tracking-wider cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                        >
+                          Применить
+                        </button>
+                      )}
+                    </div>
                   </li>
                 );
               })}
@@ -671,22 +722,28 @@ export function AdventurerSheet({
                       <span />
                     )}
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <div className="flex items-center gap-0.5">
-                        {entry.dice.map((face, dieIdx) => (
-                          <EngravedDieFace
-                            key={`roll-${dieIdx}`}
-                            index={dieIdx}
-                            value={face}
-                            isFixed={false}
-                            sizeClass="w-5 h-5"
-                          />
-                        ))}
-                        {entry.modifier > 0 && (
-                          <span className="ml-0.5 px-1 py-0.5 border border-[#000000] bg-[#FFFFFF] font-mono text-[10px] font-bold text-[#000000] tabular-nums leading-none">
-                            +{entry.modifier}
-                          </span>
-                        )}
-                      </div>
+                      {entry.entryType !== 'event' && entry.dice.length > 0 ? (
+                        <div className="flex items-center gap-0.5">
+                          {entry.dice.map((face, dieIdx) => (
+                            <EngravedDieFace
+                              key={`roll-${dieIdx}`}
+                              index={dieIdx}
+                              value={face}
+                              isFixed={false}
+                              sizeClass="w-5 h-5"
+                            />
+                          ))}
+                          {entry.modifier > 0 && (
+                            <span className="ml-0.5 px-1 py-0.5 border border-[#000000] bg-[#FFFFFF] font-mono text-[10px] font-bold text-[#000000] tabular-nums leading-none">
+                              +{entry.modifier}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="px-1 py-0.5 border border-[#000000] bg-[#FFFFFF] font-[var(--font-display)] text-[9px] uppercase tracking-wider text-[#404040] leading-none">
+                          Событие
+                        </span>
+                      )}
                       <span className="min-w-6 px-1.5 py-0.5 border border-[#000000] bg-[#FFFFFF] font-mono text-xs font-bold text-[#000000] tabular-nums text-center leading-none">
                         {entry.total}
                       </span>

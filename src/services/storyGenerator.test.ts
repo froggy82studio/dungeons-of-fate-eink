@@ -17,8 +17,10 @@ import {
   setStoredCustomApiKey,
 } from './apiKeyManager';
 import {
+  BOSS_ESCALATION_STEP_THRESHOLD,
   buildTurnPrompt,
   buildTurnPromptFromState,
+  extractJsonFromModelText,
   GAMEBOOK_SYSTEM_PROMPT,
   generateNextParagraph,
   MAX_HISTORY_CONTEXT_ITEMS,
@@ -26,6 +28,7 @@ import {
   normalizeChoiceType,
   normalizeEnemyTrait,
   normalizeGeneratedParagraph,
+  PARAGRAPH_RESPONSE_SCHEMA,
   resetCachedStoryModelForTests,
   STORY_MODEL_CANDIDATES,
   STORY_MODEL_NAME,
@@ -1948,6 +1951,248 @@ test('Пятиактный план (StoryActsPlan) и защиты кульми
   assert.equal(suppressedBossParagraph.enemy, undefined);
   assert.equal(suppressedBossParagraph.isEnding, 'victory');
   assert.equal(suppressedBossParagraph.choices.length, 0);
+});
+
+test('Улучшения AI-генерации: эскалация строго с шага 85, анти-потеря контекста, coverPrompt, itemModifiers, failureTargetParagraph и JSON/ретрай', async () => {
+  const {
+    ACTS_PLAN_RESPONSE_SCHEMA,
+    buildActsPlanPrompt,
+    generateStoryActsPlan,
+    normalizeStoryActsPlan,
+  } = await import('./storyGenerator');
+
+  // 1. Порог эскалации босса === 85 и не срабатывает на 84-м шаге
+  assert.equal(BOSS_ESCALATION_STEP_THRESHOLD, 85);
+  const passport = {
+    id: 'ai-escalation-test',
+    title: 'Королевский склеп',
+    premise: 'Остановить некроманта под столицей.',
+  };
+  const plan = normalizeStoryActsPlan(
+    {
+      startingLocation: 'Площадь перед собором',
+      heroBackstory: 'Вы — бывший стражник гарнизона.',
+      keyClue: 'Имя лича Вейран',
+      midGuardian: 'Костяной рыцарь',
+      finalBoss: 'Некромант Вейран',
+      victoryCondition: 'Победить Вейрана',
+      coverPrompt: 'Warrior with torch inside gothic crypt facing a hooded necromancer',
+    },
+    passport,
+    'duelist',
+  );
+  assert.ok(ACTS_PLAN_RESPONSE_SCHEMA.properties?.coverPrompt);
+  assert.ok(buildActsPlanPrompt(passport, 'duelist').includes('coverPrompt'));
+  assert.equal(
+    plan.coverPrompt,
+    'Warrior with torch inside gothic crypt facing a hooded necromancer',
+  );
+
+  // Кириллический coverPrompt заменяется английским fallback
+  const cyrillicCoverPlan = normalizeStoryActsPlan(
+    { coverPrompt: 'Воин с факелом в склепе' },
+    passport,
+    'duelist',
+  );
+  assert.ok(cyrillicCoverPlan.coverPrompt && !/[а-яё]/i.test(cyrillicCoverPlan.coverPrompt));
+
+  const makeHistory = (count: number) =>
+    Array.from({ length: count }, (_, idx) => ({
+      number: idx + 1,
+      summary: `Событие ${idx + 1}`,
+      choiceMade: `Ход ${idx + 1}`,
+    }));
+
+  const stateAt84 = {
+    ...createInitialGameState({ ...passport, actsPlan: plan }, undefined, 'duelist'),
+    history: makeHistory(83),
+    finalBossDefeated: false,
+  };
+  const prompt84 = buildTurnPrompt(
+    buildTurnPromptFromState(stateAt84, {
+      chosenActionText: 'Спуститься ниже',
+      targetParagraph: 300,
+    }),
+  );
+  assert.equal(prompt84.includes('ЭСКАЛАЦИЯ КУЛЬМИНАЦИИ'), false);
+
+  const stateAt85 = {
+    ...stateAt84,
+    history: makeHistory(84),
+    usedClues: ['Старый шифр'],
+    inventory: [
+      {
+        id: 'pot-ai',
+        name: 'Лунный бальзам',
+        description: 'Восстанавливает силы',
+        isConsumable: true,
+        consumableEffect: { staminaDelta: 5, combatUsable: true },
+      },
+    ],
+    equippedGear: {
+      weapon: 'Клинок Зари',
+      weaponModifiers: { attackBonus: 2 },
+      armor: 'Кожаный доспех',
+      shield: null,
+      hasBackpack: true,
+      hasFlask: true,
+    },
+  };
+  const promptParams85 = buildTurnPromptFromState(stateAt85, {
+    chosenActionText: 'Войти в зал саркофага',
+    targetParagraph: 301,
+  });
+  assert.equal(promptParams85.historySummary.length, MAX_HISTORY_CONTEXT_ITEMS);
+  assert.ok(promptParams85.earlierHistoryDigest?.includes('§1(Ход 1)'));
+  assert.ok(promptParams85.visitedParagraphNumbers?.includes(84));
+
+  const prompt85 = buildTurnPrompt(promptParams85);
+  assert.ok(prompt85.includes('ЭСКАЛАЦИЯ КУЛЬМИНАЦИИ'));
+  assert.ok(prompt85.includes('СВОДКА РАННИХ ШАГОВ'));
+  assert.ok(prompt85.includes('УЖЕ ЗАНЯТЫЕ НОМЕРА ПАРАГРАФОВ'));
+  assert.ok(prompt85.includes('Уже использованные одноразовые улики'));
+  assert.ok(prompt85.includes('Бонусы надетых слотов: Клинок Зари (+2 Атака)'));
+  assert.ok(prompt85.includes('Лунный бальзам [расходуемое: +5 Выносл., можно в бою]'));
+
+  // 2. Схема failureTargetParagraph + дедуп failureTargetParagraph !== targetParagraph
+  const choiceProps = (PARAGRAPH_RESPONSE_SCHEMA.properties?.choices as { items?: { properties?: Record<string, unknown> } })?.items?.properties;
+  assert.ok(choiceProps?.failureTargetParagraph);
+  assert.ok(PARAGRAPH_RESPONSE_SCHEMA.properties?.stateChanges);
+
+  const normalizedChecks = normalizeGeneratedParagraph(
+    {
+      paragraphNumber: 120,
+      text: 'Вы пробуете вскрыть рунный засов.',
+      stateChanges: {
+        staminaDelta: 0,
+        luckDelta: 0,
+        goldDelta: 0,
+        itemsAdded: ['Зелье крови'],
+        itemsRemoved: [],
+        itemModifiers: [
+          {
+            itemName: 'Зелье крови',
+            isConsumable: true,
+            staminaRestore: 6,
+            combatUsable: true,
+            description: 'Быстро заживляет раны в схватке',
+          },
+        ],
+      },
+      choices: [
+        {
+          id: 'c-luck',
+          targetParagraph: 140,
+          failureTargetParagraph: 140, // дубль -> должен быть сброшен
+          label: 'Попытаться проскочить',
+          type: 'luck_check',
+        },
+        {
+          id: 'c-skill',
+          targetParagraph: 145,
+          failureTargetParagraph: 146,
+          label: 'Взломать замок',
+          type: 'skill_check',
+        },
+      ],
+      isVictory: false,
+    },
+    { visitedCount: 15, narrativeMode: 'RISING_TENSION', paragraphsSinceLastCombat: 2 },
+  );
+  assert.ok(
+    typeof normalizedChecks.choices[0]?.failureTargetParagraph === 'number' &&
+      normalizedChecks.choices[0].failureTargetParagraph !== 140,
+  );
+  assert.equal(normalizedChecks.choices[1]?.failureTargetParagraph, 146);
+  assert.equal(normalizedChecks.effects?.itemModifiers?.[0]?.itemName, 'Зелье крови');
+  assert.equal(normalizedChecks.effects?.itemModifiers?.[0]?.staminaRestore, 6);
+
+  // 3. extractJsonFromModelText (markdown fence и обрамляющий текст)
+  const fenced = extractJsonFromModelText('Вот ваш ответ:\n```json\n{"ok":true,"n":5}\n```\nУдачи!');
+  assert.deepEqual(fenced, { ok: true, n: 5 });
+
+  // 4. Автоматический однократный повтор в generateNextParagraph и generateStoryActsPlan
+  resetCachedStoryModelForTests();
+  const storage = createMemoryStorage();
+  setStoredCustomApiKey('AIzaSyRetryTestKey123', storage);
+
+  let paragraphCalls = 0;
+  const retriedParagraph = await generateNextParagraph({
+    state: stateAt84,
+    chosenActionText: 'Открыть дверь',
+    targetParagraph: 250,
+    storage,
+    client: {
+      models: {
+        generateContent: async () => {
+          paragraphCalls += 1;
+          if (paragraphCalls === 1) {
+            return { text: '{broken-json' };
+          }
+          return {
+            text: '```json\n' + JSON.stringify({
+              paragraphNumber: 250,
+              text: 'Тяжёлая дверь поддаётся с протяжным скрипом.',
+              illustrationPrompt: 'Heavy stone door opening inside ancient crypt',
+              isMajorEvent: false,
+              stateChanges: { staminaDelta: 0, luckDelta: 0, goldDelta: 0, itemsAdded: [], itemsRemoved: [] },
+              choices: [
+                { id: 'c1', targetParagraph: 251, label: 'Войти внутрь', type: 'normal' },
+                { id: 'c2', targetParagraph: 252, label: 'Осмотреть порог', type: 'normal' },
+              ],
+              isVictory: false,
+            }) + '\n```',
+          };
+        },
+      },
+    },
+  });
+  assert.equal(paragraphCalls, 2);
+  assert.equal(retriedParagraph.number, 250);
+
+  let planCalls = 0;
+  const retriedPlan = await generateStoryActsPlan({
+    questPassport: passport,
+    heroOrigin: 'duelist',
+    storage,
+    client: {
+      models: {
+        generateContent: async () => {
+          planCalls += 1;
+          if (planCalls === 1) {
+            return { text: '   ' };
+          }
+          return {
+            text: '```json\n' + JSON.stringify({
+              startingLocation: 'Соборная площадь',
+              heroBackstory: 'Вы — дознаватель стражи.',
+              keyClue: 'Печать Вейрана',
+              midGuardian: 'Скелет-рыцарь',
+              finalBoss: 'Некромант Вейран',
+              victoryCondition: 'Победить Вейрана',
+              coverPrompt: 'Dark cathedral entrance under stormy moon',
+            }) + '\n```',
+          };
+        },
+      },
+    },
+  });
+  assert.equal(planCalls, 2);
+  assert.equal(retriedPlan.coverPrompt, 'Dark cathedral entrance under stormy moon');
+
+  // При отсутствии ключа повтор не запускается
+  clearStoredCustomApiKey(storage);
+  await assert.rejects(
+    () =>
+      generateNextParagraph({
+        state: stateAt84,
+        chosenActionText: 'Шаг',
+        targetParagraph: 251,
+        storage,
+      }),
+    (err: unknown) => err instanceof StoryGeneratorError && err.code === 'MISSING_API_KEY',
+  );
+  resetCachedStoryModelForTests();
 });
 
 

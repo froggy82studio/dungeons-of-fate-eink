@@ -49,6 +49,7 @@ import {
   buildCombatDefeatNecrologue,
   canSelectChoice,
   clearAutosave,
+  consumeInventoryItem,
   consumeProvision,
   countBookUniqueWorldAnchors,
   createDefaultEquippedGear,
@@ -112,10 +113,11 @@ interface RetryTurnRequest {
 
 function createDiceLogEntry(params: {
   label: string;
-  dice: readonly [number, number] | readonly [number];
+  dice: readonly [number, number] | readonly [number] | readonly [];
   modifier?: number;
   total: number;
   outcome?: string;
+  entryType?: 'roll' | 'event';
 }): DiceLogEntry {
   return {
     id: `roll-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -125,6 +127,7 @@ function createDiceLogEntry(params: {
     modifier: params.modifier ?? 0,
     total: params.total,
     outcome: params.outcome,
+    ...(params.entryType ? { entryType: params.entryType } : {}),
   };
 }
 
@@ -715,6 +718,9 @@ export default function App() {
           ...freshState,
           questPassport: {
             ...freshState.questPassport,
+            ...(!freshState.questPassport.coverPrompt && actsPlan.coverPrompt
+              ? { coverPrompt: actsPlan.coverPrompt }
+              : {}),
             actsPlan,
           },
         };
@@ -732,14 +738,18 @@ export default function App() {
           setIsLoadingParagraph(false);
           return;
         }
+        const fallbackActsPlan = buildFallbackStoryActsPlan(
+          freshState.questPassport,
+          resolvedOrigin,
+        );
         stateWithActsPlan = {
           ...freshState,
           questPassport: {
             ...freshState.questPassport,
-            actsPlan: buildFallbackStoryActsPlan(
-              freshState.questPassport,
-              resolvedOrigin,
-            ),
+            ...(!freshState.questPassport.coverPrompt && fallbackActsPlan.coverPrompt
+              ? { coverPrompt: fallbackActsPlan.coverPrompt }
+              : {}),
+            actsPlan: fallbackActsPlan,
           },
         };
         setGameState(stateWithActsPlan);
@@ -1160,12 +1170,16 @@ export default function App() {
 
     const luckLog = createDiceLogEntry({
       label: `Бой Р${resolution.roundResult.round}: Удача в бою`,
-      dice: [1, 1],
+      dice: resolution.luckCheckResult?.roll ?? [],
       modifier: 0,
-      total: resolution.hero.luck.current,
-      outcome: resolution.roundResult.luckSuccess
-        ? 'Удача в бою: УСПЕХ'
-        : 'Удача в бою: ПРОВАЛ',
+      total:
+        resolution.luckCheckResult?.rollTotal ?? resolution.hero.luck.current,
+      outcome: resolution.luckCheckResult
+        ? `${resolution.roundResult.luckSuccess ? 'Успех' : 'Провал'} (${resolution.luckCheckResult.rollTotal} ≤ ${resolution.luckCheckResult.targetValue})`
+        : resolution.roundResult.luckSuccess
+          ? 'Удача в бою: УСПЕХ'
+          : 'Удача в бою: ПРОВАЛ',
+      entryType: resolution.luckCheckResult ? 'roll' : 'event',
     });
 
     const prevMetrics =
@@ -1337,10 +1351,11 @@ export default function App() {
     const lastRound = nextState.combat.history[nextState.combat.history.length - 1];
     const fleeLog = createDiceLogEntry({
       label: `Бой Р${nextState.combat.round}: Отступление`,
-      dice: [1, 1],
+      dice: [],
       modifier: 0,
       total: nextState.hero.stamina.current,
       outcome: lastRound?.summary ?? 'Герой отступил из схватки (−2 Выносливости)',
+      entryType: 'event',
     });
 
     const isOfflineFullBook = isRegisteredOfflineBookPassport(
@@ -1410,10 +1425,11 @@ export default function App() {
 
     const scrollLog = createDiceLogEntry({
       label: `Бой Р${nextState.combat.round}: ${scrollName}`,
-      dice: [6, 6],
+      dice: [],
       modifier: 0,
       total: lastRound?.enemyDamageTaken ?? 0,
       outcome: lastRound?.summary ?? `Применён «${scrollName}»`,
+      entryType: 'event',
     });
 
     const prevMetrics =
@@ -1552,6 +1568,16 @@ export default function App() {
    */
   const handleConsumeProvision = () => {
     const nextState = consumeProvision(gameState);
+    if (nextState !== gameState) {
+      persistGameState(nextState);
+    }
+  };
+
+  /**
+   * Применение расходуемого предмета (зелье, эликсир, бальзам, противоядие).
+   */
+  const handleUseConsumableItem = (itemName: string) => {
+    const nextState = consumeInventoryItem(gameState, itemName);
     if (nextState !== gameState) {
       persistGameState(nextState);
     }
@@ -1713,6 +1739,7 @@ export default function App() {
           onLuckyRerollCombat={handleLuckyRerollCombat}
           onProceedAfterCombatVictory={handleProceedAfterCombatVictory}
           onConsumeProvision={handleConsumeProvision}
+          onUseConsumableItem={handleUseConsumableItem}
           onRetryGeneration={handleRetryGeneration}
           onUseOfflineFallbackParagraph={handleUseOfflineFallbackParagraph}
           onOpenBookmarks={() => setIsBookmarksOpen(true)}

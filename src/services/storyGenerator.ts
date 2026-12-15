@@ -14,6 +14,8 @@ import type {
   HeroEquipmentSlots,
   HeroOriginId,
   InventoryItem,
+  InventoryItemModifiers,
+  ItemModifierSpec,
   KeyValueStorage,
   LoreNote,
   NarrativeMode,
@@ -25,16 +27,21 @@ import type {
 } from '../types/game';
 import {
   createDefaultEquippedGear,
+  formatConsumableEffectSummary,
   hasClue,
   HERO_ORIGINS,
+  inferItemModifiers,
   isFinalBossEnemy,
   MAX_CHRONICLE_KEY_FACTS,
   MAX_CLUES,
   MAX_WORLD_ANCHORS,
   MIN_PARAGRAPHS_FOR_VICTORY,
   resolveCanonicalWeaknessClue,
+  resolveConsumableEffects,
   resolveNarrativeMode,
   resolveStoryAct,
+  sanitizeConsumableEffects,
+  sanitizeInventoryItemModifiers,
 } from '../utils/gameEngine';
 import {
   formatGeminiErrorMessage,
@@ -137,6 +144,7 @@ export const GAMEBOOK_SYSTEM_PROMPT = `
 
 БОЕВЫЕ МАГИЧЕСКИЕ СВИТКИ, СНАРЯЖЕНИЕ, ТОРГОВЦЫ И РОСТ ГЕРОЯ:
 - Герой может находить в тайниках или покупать у торговцев одноразовые боевые магические свитки (добавляй их в stateChanges.itemsAdded): «Свиток Огненного Копья», «Свиток Ледяных Оков», «Свиток Щита Предков», «Свиток Молнии». Их можно тратить не только в бою, но и в мирных/исследовательских сценах через скрытый выбор (stateChanges.itemsRemoved или consumedItems на выборе).
+- Если ты выдаёшь через stateChanges.itemsAdded особое именное снаряжение (клинок, доспех, щит, амулет) или целебное зелье/эликсир/настойку с конкретным числовым эффектом, заполняй stateChanges.itemModifiers для этого предмета (attackBonus 0..2, armorBonus 0..1, luckThresholdBonus 0..2 либо isConsumable: true + staminaRestore/luckRestore/skillRestore).
 - В Актах II–III поощряются мирные сцены с торговцами, лекарями, святилищами и привалами, где золото можно обменять (goldDelta < 0 или consumedGold > 0) на провизию (provisionsDelta > 0), отмычки, верёвку, противоядия, боевые свитки или именное снаряжение (например, «Рунный клинок», «Щит предков», «Амулет удачи»).
 - НИКОГДА не добавляй базовую походную выкладку («Меч», «Кожаный доспех», «Рюкзак», «Фляга») в stateChanges.itemsAdded, за исключением редкого сюжетного возврата ранее потерянного оружия или брони.
 - При выдаче нового именного оружия или полноценного доспеха («Рунный клинок», «Огненный меч», «Мифриловая кольчуга» и др.) явно опиши в художественном тексте замену старого оружия/брони новым (щит вроде «Щита предков» берётся дополнительно к броне). Если герой теряет или ломает оружие/броню, укажи точное название текущего предмета из блока «Экипировка и выкладка» (или «Меч»/«Кожаный доспех») в stateChanges.itemsRemoved.
@@ -153,7 +161,7 @@ export const GAMEBOOK_SYSTEM_PROMPT = `
 ЖЁСТКИЕ ПРАВИЛА МЕХАНИКИ (НЕ НАРУШАТЬ):
 1. НИКОГДА не бросай кубики сам и не выдумывай исход боя или проверки в тексте будущего действия. Ты описываешь только текущую сцену и последствия УЖЕ совершённого действия/броска, переданного во входных данных.
 2. Номер параграфа (paragraphNumber) должен быть реалистичным числом от 2 до ${MAX_PARAGRAPH_NUMBER} (кроме стартового § 1), не совпадающим с предыдущими параграфами из истории.
-3. Всегда давай от 2 до 4 осмысленных вариантов выбора (choices). Если в параграфе присутствует обязательный противник (enemy), первый выбор ОБЯЗАН иметь type: "combat" (и targetParagraph на победный параграф); дополнительные выборы при враге допустимы только как мирный/хитрый обход до драки (clue_required, item_required, requiredGold).
+3. Всегда давай от 2 до 4 осмысленных вариантов выбора (choices). Для проверок Удачи и Мастерства (luck_check / skill_check) по возможности указывай отдельный failureTargetParagraph (отличный от targetParagraph). Если в параграфе присутствует обязательный противник (enemy), первый выбор ОБЯЗАН иметь type: "combat" (и targetParagraph на победный параграф); дополнительные выборы при враге допустимы только как мирный/хитрый обход до драки (clue_required, item_required, requiredGold).
 4. Учитывай инвентарь, экипировку, золото и знания героя:
    - 1–2 раза за Акт, когда у игрока в рюкзаке есть подходящее снаряжение, ключ, артефакт или боевой свиток, добавляй скрытый бонусный вариант действия type: "item_required" с точным requiredItem и hiddenWhenLocked: true (при желании — с тактическим расходом предмета через consumedItems или stateChanges.itemsRemoved на следующем параграфе). В любом параграфе со скрытым выбором ОБЯЗАТЕЛЬНО оставляй минимум 1 открытый переход без требований предметов или улик (normal / skill_check / luck_check). Для явных сюжетных «замков» по уликам (clue_required) оставляй hiddenWhenLocked: false.
    - ЛЮБОЙ выбор, ведущий к трате золота (goldDelta < 0 на следующем параграфе или consumedGold > 0 на самом выборе), ОБЯЗАН указывать положительное поле requiredGold (не меньше суммы списания!) и ВСЕГДА сопровождаться в этом же параграфе минимум 1 бесплатным альтернативным выбором (без requiredGold), чтобы игрок с 0 золота не оказался в тупике.
@@ -198,6 +206,10 @@ export const ACTS_PLAN_RESPONSE_SCHEMA: Schema = {
       type: Type.STRING,
       description: 'Чёткое условие победной развязки после сокрушения финального босса',
     },
+    coverPrompt: {
+      type: Type.STRING,
+      description: '1–2 предложения на английском языке с визуальной сценой для чёрно-белой гравированной обложки книги 1990-х годов (локация, герой, угроза, без текста и кириллицы)',
+    },
   },
   required: [
     'startingLocation',
@@ -206,6 +218,7 @@ export const ACTS_PLAN_RESPONSE_SCHEMA: Schema = {
     'midGuardian',
     'finalBoss',
     'victoryCondition',
+    'coverPrompt',
   ],
 };
 
@@ -225,6 +238,8 @@ export function buildFallbackStoryActsPlan(
     midGuardian: 'Капитан передового дозора и хранитель прохода',
     finalBoss: `Главный владыка и антагонист квеста «${title}»`,
     victoryCondition: `Победить финального антагониста в кульминации и выполнить цель: ${premise}`,
+    coverPrompt:
+      'Cloaked lone fantasy adventurer holding a sword and flickering brass lantern before dark medieval fortress ruins under storm clouds',
   };
 }
 
@@ -247,6 +262,7 @@ export function buildActsPlanPrompt(
 - midGuardian: запоминающийся промежуточный страж или соперник Акта III.
 - finalBoss: главный антагонист Акта IV–V с именем и титулом (обязательная финальная дуэль с canFlee: false).
 - victoryCondition: чёткое условие завершения книги победой после одоления finalBoss.
+- coverPrompt: 1–2 предложения СТРОГО НА АНГЛИЙСКОМ ЯЗЫКЕ с визуальной сценой для обложки (главная локация, вооружённый герой с фонарём и ключевая угроза квеста, без текста и букв на картинке).
 `.trim();
 }
 
@@ -265,6 +281,11 @@ export function normalizeStoryActsPlan(
     const normalized = value.trim().replace(/\s+/g, ' ');
     return normalized.length > 0 ? normalized : fb;
   };
+  const rawCoverPrompt = cleanField(raw.coverPrompt, '');
+  const coverPrompt =
+    rawCoverPrompt.length > 0 && !/[а-яё]/i.test(rawCoverPrompt)
+      ? rawCoverPrompt
+      : fallback.coverPrompt;
 
   return {
     startingLocation: cleanField(raw.startingLocation, fallback.startingLocation),
@@ -273,6 +294,7 @@ export function normalizeStoryActsPlan(
     midGuardian: cleanField(raw.midGuardian, fallback.midGuardian),
     finalBoss: cleanField(raw.finalBoss, fallback.finalBoss),
     victoryCondition: cleanField(raw.victoryCondition, fallback.victoryCondition),
+    ...(coverPrompt ? { coverPrompt } : {}),
   };
 }
 
@@ -284,10 +306,15 @@ export interface TurnPromptParams {
   paragraphsSinceLastCombat?: number;
   chronicleMemory?: ChronicleMemory;
   clues?: readonly string[];
+  usedClues?: readonly string[];
   heroOrigin?: HeroOriginId;
   actsPlan?: StoryActsPlan;
   finalBossDefeated?: boolean;
+  currentParagraphNumber?: number;
+  visitedParagraphNumbers?: readonly number[];
+  earlierHistoryDigest?: string;
   historySummary: string[];
+  itemDetails?: readonly string[];
   playerState: {
     skill: number;
     maxSkill?: number;
@@ -302,6 +329,17 @@ export interface TurnPromptParams {
   };
   chosenActionText: string;
   diceOutcome?: string;
+}
+
+export const BOSS_ESCALATION_STEP_THRESHOLD = 85;
+
+function formatSlotModifiersLabel(mods?: InventoryItemModifiers): string {
+  if (!mods) return '';
+  const tags: string[] = [];
+  if ((mods.attackBonus ?? 0) > 0) tags.push(`+${mods.attackBonus} Атака`);
+  if ((mods.armorBonus ?? 0) > 0) tags.push(`+${mods.armorBonus} Защита`);
+  if ((mods.luckThresholdBonus ?? 0) > 0) tags.push(`+${mods.luckThresholdBonus} Порог Удачи`);
+  return tags.length > 0 ? ` (${tags.join(', ')})` : '';
 }
 
 export function buildTurnPrompt(params: TurnPromptParams): string {
@@ -330,17 +368,46 @@ export function buildTurnPrompt(params: TurnPromptParams): string {
   const worldAnchors = params.chronicleMemory?.worldAnchors ?? [];
   const keyFacts = params.chronicleMemory?.keyFacts ?? [];
   const clues = params.clues ?? [];
+  const usedClues = params.usedClues ?? [];
   const originDef =
     params.heroOrigin && params.heroOrigin in HERO_ORIGINS
       ? HERO_ORIGINS[params.heroOrigin]
       : HERO_ORIGINS.duelist;
 
   const gear = params.playerState.equippedGear ?? createDefaultEquippedGear();
-  const defenseText = [gear.armor ?? 'Без брони', gear.shield].filter(Boolean).join(' + ');
+  const defenseParts = [
+    gear.armor ?? 'Без брони',
+    gear.shield ?? null,
+  ].filter(Boolean);
+  const defenseText = defenseParts.join(' + ');
   const kitText = [
     gear.hasBackpack ? 'Рюкзак' : 'без рюкзака',
     gear.hasFlask ? 'Фляга' : 'без фляги',
   ].join(', ');
+
+  const slotModEntries: string[] = [];
+  if (gear.weapon) {
+    const label = formatSlotModifiersLabel(
+      gear.weaponModifiers ?? inferItemModifiers(gear.weapon),
+    ).trim();
+    if (label) slotModEntries.push(`${gear.weapon} ${label}`);
+  }
+  if (gear.armor) {
+    const label = formatSlotModifiersLabel(
+      gear.armorModifiers ?? inferItemModifiers(gear.armor),
+    ).trim();
+    if (label) slotModEntries.push(`${gear.armor} ${label}`);
+  }
+  if (gear.shield) {
+    const label = formatSlotModifiersLabel(
+      gear.shieldModifiers ?? inferItemModifiers(gear.shield),
+    ).trim();
+    if (label) slotModEntries.push(`${gear.shield} ${label}`);
+  }
+  const slotModifiersLine =
+    slotModEntries.length > 0
+      ? `\n- Бонусы надетых слотов: ${slotModEntries.join('; ')}`
+      : '';
   const provisions = params.playerState.provisions ?? 0;
 
   const actsPlanSection = params.actsPlan
@@ -365,6 +432,11 @@ export function buildTurnPrompt(params: TurnPromptParams): string {
       ? `СТАТУС ФИНАЛЬНОГО БОССА: ${finalBossLabel} ещё НЕ повержен (finalBossDefeated: false). Выведи героя на решающий очный бой с ним (canFlee: false и точная weaknessClue${params.actsPlan?.keyClue ? ` «${params.actsPlan.keyClue}»` : ''}); завершать книгу победой (isVictory: true) до победы над ним ЗАПРЕЩЕНО.`
       : `СТАТУС ФИНАЛЬНОГО БОССА: ${finalBossLabel} ожидает в кульминации (finalBossDefeated: false). Не объявляй преждевременную победу и постепенно подводи нити сюжета к его появлению.`;
 
+  const bossEscalationLine =
+    visitedCount >= BOSS_ESCALATION_STEP_THRESHOLD && !params.finalBossDefeated
+      ? `\nЭСКАЛАЦИЯ КУЛЬМИНАЦИИ (ШАГ ${visitedCount} ≥ ${BOSS_ESCALATION_STEP_THRESHOLD}): История затянулась без финальной схватки! НЕМЕДЛЕННО выводи героя в логово/на встречу с ${finalBossLabel} (если сейчас разрешён бой — задай врага ${finalBossLabel} с canFlee: false и weaknessClue${params.actsPlan?.keyClue ? ` «${params.actsPlan.keyClue}»` : ''}; иначе дай прямой безальтернативный подход к нему без побочных ответвлений и затягивания).`
+      : '';
+
   const softlockSafeguardLine =
     visitedCount >= 48 &&
     !params.finalBossDefeated &&
@@ -373,20 +445,41 @@ export function buildTurnPrompt(params: TurnPromptParams): string {
       ? `\nПОДСТРАХОВКА ОТ СОФТЛОКА: Герой критически истощён перед финальной схваткой (Выносливость ${params.playerState.stamina}, Провизия: 0)! Дай в ближайшей сцене честный шанс передышки, источник воды/лечения или припасы (staminaDelta > 0 или provisionsDelta > 0) либо тактическую возможность избежать гибели всухую.`
       : '';
 
+  const earlierHistorySection = params.earlierHistoryDigest
+    ? `\nСВОДКА РАННИХ ШАГОВ (архив до последних ${MAX_HISTORY_CONTEXT_ITEMS}): ${params.earlierHistoryDigest}`
+    : '';
+
+  const usedNumbersSection =
+    params.visitedParagraphNumbers && params.visitedParagraphNumbers.length > 0
+      ? `\nУЖЕ ЗАНЯТЫЕ НОМЕРА ПАРАГРАФОВ (НЕ ИСПОЛЬЗОВАТЬ ПОВТОРНО): ${params.visitedParagraphNumbers.slice(-45).join(', ')}`
+      : '';
+
+  const usedCluesLine =
+    usedClues.length > 0
+      ? `\n- Уже использованные одноразовые улики/уязвимости: ${usedClues.join(', ')}`
+      : '';
+
+  const backpackSummary =
+    params.playerState.inventory.length === 0
+      ? 'нет особых находок'
+      : params.itemDetails && params.itemDetails.length > 0
+        ? params.itemDetails.join('; ')
+        : params.playerState.inventory.join(', ') || 'нет особых находок';
+
   return `
 СЕТТИНГ КВЕСТА: ${params.questTitle}
-ТЕКУЩИЙ ЭТАП СЮЖЕТА (ШАГ № ${visitedCount} ИЗ 55–80): ${actLine}
+ТЕКУЩИЙ ЭТАП СЮЖЕТА (ШАГ № ${visitedCount} ИЗ 55–80${typeof params.currentParagraphNumber === 'number' ? `, текущий § ${params.currentParagraphNumber}` : ''}): ${actLine}
 ${narrativePacingDirective}
-${actsPlanSection}${finalBossStatusLine}${softlockSafeguardLine}
+${actsPlanSection}${finalBossStatusLine}${bossEscalationLine}${softlockSafeguardLine}
 НЕПРЕРЫВНОСТЬ И ДИАЛОГИ: Продолжай действие строго из текущей физической точки без внезапных телепортаций и добавляй живую прямую речь NPC в кавычках-ёлочках («...»), если в сцене присутствует собеседник или враг.
 
 ПАМЯТЬ ЛЕТОПИСИ:
 - Сквозные якоря мира (открыто: ${worldAnchors.length}): ${worldAnchors.length > 0 ? worldAnchors.join(' | ') : visitedCount <= 2 ? 'пока скрыты — на § 1–2 оставь worldAnchorsAdded пустым, вводные опоры начнёшь раскрывать с 3-го шага Акта I' : 'пока не закреплены — пора закрепить 1–2 вводные опоры сюжета (без спойлеров о предателе/разгадке) через worldAnchorsAdded'}${worldAnchors.length > 0 && worldAnchors.length < 4 ? ' (новые тайные якоря раскрывай в Актах III–IV при нахождении улик)' : ''}
 - Ключевые факты пути (${keyFacts.length}/${MAX_CHRONICLE_KEY_FACTS}): ${keyFacts.length > 0 ? keyFacts.join('; ') : 'пока не зафиксированы'}
-- Улики и кодовые слова (${clues.length}/${MAX_CLUES}): ${clues.length > 0 ? clues.join(', ') : 'пока нет'}${clues.length >= MAX_CLUES - 2 ? ' (ВНИМАНИЕ: слоты улик почти заполнены — не добавляй второстепенных улик и освобождай отработанные одноразовые пароли через stateChanges.cluesRemoved!)' : ''}
+- Улики и кодовые слова (${clues.length}/${MAX_CLUES}): ${clues.length > 0 ? clues.join(', ') : 'пока нет'}${clues.length >= MAX_CLUES - 2 ? ' (ВНИМАНИЕ: слоты улик почти заполнены — не добавляй второстепенных улик и освобождай отработанные одноразовые пароли через stateChanges.cluesRemoved!)' : ''}${usedCluesLine}${earlierHistorySection}
 
 ПОСЛЕДНИЕ СОБЫТИЯ (хронология, до ${MAX_HISTORY_CONTEXT_ITEMS} шагов):
-${params.historySummary.length > 0 ? params.historySummary.join('\n') : 'Начало приключения (параграф 1).'}
+${params.historySummary.length > 0 ? params.historySummary.join('\n') : 'Начало приключения (параграф 1).'}${usedNumbersSection}
 
 ТЕКУЩИЙ ЛИСТ ПРИКЛЮЧЕНЦА:
 - Происхождение: ${originDef.title} (${originDef.bonusSummary})
@@ -395,8 +488,8 @@ ${params.historySummary.length > 0 ? params.historySummary.join('\n') : 'Нач�
 - Удача: ${params.playerState.luck}${params.playerState.maxLuck ? ` / ${params.playerState.maxLuck} (кап 14)` : ''}
 - Золото: ${params.playerState.gold} зол.
 - Провизия: ${provisions} порц. (+4 Выносливости вне боя)
-- Экипировка и выкладка: Оружие: ${gear.weapon ?? 'Безоружен (-1 к силе удара)'}; Защита: ${defenseText}; Выкладка: ${kitText}
-- Рюкзак (находки и боевые свитки): ${params.playerState.inventory.join(', ') || 'нет особых находок'}
+- Экипировка и выкладка: Оружие: ${gear.weapon ?? 'Безоружен (-1 к силе удара)'}; Защита: ${defenseText}; Выкладка: ${kitText}${slotModifiersLine}
+- Рюкзак (находки и боевые свитки): ${backpackSummary}
 
 ДЕЙСТВИЕ ИГРОКА: ${params.chosenActionText}
 ${params.diceOutcome ? `РЕЗУЛЬТАТ БРОСКА / БОЯ: ${params.diceOutcome}` : ''}
@@ -480,6 +573,27 @@ export const PARAGRAPH_RESPONSE_SCHEMA: Schema = {
         provisionsDelta: { type: Type.INTEGER, nullable: true, description: 'Найденная или купленная провизия (+1..+2, иначе 0)' },
         itemsAdded: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Новые предметы, именное снаряжение или боевые свитки в рюкзак' },
         itemsRemoved: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Потраченные или потерянные предметы' },
+        itemModifiers: {
+          type: Type.ARRAY,
+          nullable: true,
+          description: 'Необязательные явные модификаторы и свойства для предметов из itemsAdded или текущего инвентаря/экипировки',
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              itemName: { type: Type.STRING, description: 'Точное название предмета из itemsAdded или инвентаря' },
+              attackBonus: { type: Type.INTEGER, nullable: true, description: 'Бонус к силе атаки (0..2)' },
+              armorBonus: { type: Type.INTEGER, nullable: true, description: 'Снижение урона по герою (0..1)' },
+              luckThresholdBonus: { type: Type.INTEGER, nullable: true, description: 'Бонус к порогу проверки Удачи (0..2)' },
+              isConsumable: { type: Type.BOOLEAN, nullable: true, description: 'true, если предмет — расходуемое зелье/эликсир/настойка/лекарство' },
+              staminaRestore: { type: Type.INTEGER, nullable: true, description: 'Восстановление Выносливости при применении (0..12)' },
+              luckRestore: { type: Type.INTEGER, nullable: true, description: 'Восстановление Удачи при применении (0..4)' },
+              skillRestore: { type: Type.INTEGER, nullable: true, description: 'Восстановление Мастерства при применении (0..2)' },
+              combatUsable: { type: Type.BOOLEAN, nullable: true, description: 'true, если зелье можно применить прямо во время боя' },
+              description: { type: Type.STRING, nullable: true, description: 'Краткое описание эффекта предмета' },
+            },
+            required: ['itemName'],
+          },
+        },
         worldAnchorsAdded: { type: Type.ARRAY, items: { type: Type.STRING }, description: `Пусто на § 1–2; 1–2 вводные опоры лора начиная с 3-го шага Акта I (без спойлеров); тайные якоря добавлять только в Актах III–IV при раскрытии тайны (всего до 3–${MAX_WORLD_ANCHORS} за книгу)` },
         chronicleFactsAdded: { type: Type.ARRAY, items: { type: Type.STRING }, description: '1–2 кратких поступка, клятвы или союза для памяти мира и финального эпилога (не дублировать с cluesAdded/worldAnchorsAdded), иначе пусто' },
         cluesAdded: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Прикладные пароли, кодовые слова или уязвимости врагов для clue_required / weaknessClue (до 12 за книгу), иначе пусто' },
@@ -495,6 +609,11 @@ export const PARAGRAPH_RESPONSE_SCHEMA: Schema = {
         properties: {
           id: { type: Type.STRING },
           targetParagraph: { type: Type.INTEGER, description: `Номер параграфа назначения (2..${MAX_PARAGRAPH_NUMBER})` },
+          failureTargetParagraph: {
+            type: Type.INTEGER,
+            nullable: true,
+            description: `Отдельный номер параграфа при провале проверки luck_check или skill_check (2..${MAX_PARAGRAPH_NUMBER}, отличен от targetParagraph), иначе null`,
+          },
           label: { type: Type.STRING, description: 'Текст книжной ссылки, например: Осторожно приоткрыть дубовую дверь' },
           type: {
             type: Type.STRING,
@@ -606,6 +725,18 @@ export interface RawGeneratedParagraph {
     provisionsDelta?: number;
     itemsAdded?: string[];
     itemsRemoved?: string[];
+    itemModifiers?: Array<{
+      itemName?: string | null;
+      attackBonus?: number | null;
+      armorBonus?: number | null;
+      luckThresholdBonus?: number | null;
+      isConsumable?: boolean | null;
+      staminaRestore?: number | null;
+      luckRestore?: number | null;
+      skillRestore?: number | null;
+      combatUsable?: boolean | null;
+      description?: string | null;
+    }> | null;
     cluesAdded?: string[];
     cluesRemoved?: string[];
     worldAnchorsAdded?: string[];
@@ -704,6 +835,23 @@ export function buildTurnPromptFromState(
     (entry) => `§ ${entry.number}: ${entry.summary} -> Выбор: «${entry.choiceMade}»`,
   );
 
+  const earlierHistory =
+    state.history.length > MAX_HISTORY_CONTEXT_ITEMS
+      ? state.history.slice(0, -MAX_HISTORY_CONTEXT_ITEMS)
+      : [];
+  let earlierHistoryDigest: string | undefined;
+  if (earlierHistory.length > 0) {
+    const compactParts = earlierHistory.map((entry) => {
+      const choiceShort = entry.choiceMade.trim().slice(0, 48);
+      return `§${entry.number}(${choiceShort})`;
+    });
+    const fullDigest = `${earlierHistory.length} ранних перех.: ${compactParts.join(' → ')}`;
+    earlierHistoryDigest =
+      fullDigest.length > 1400
+        ? `${fullDigest.slice(0, 680)} … ${fullDigest.slice(-680)}`
+        : fullDigest;
+  }
+
   // Число параграфов с учётом открываемого шага
   const visitedCount =
     state.history.length + (state.currentParagraph ? 1 : 0) + 1;
@@ -716,6 +864,23 @@ export function buildTurnPromptFromState(
       ? `${options.chosenActionText} (переход к § ${options.targetParagraph})`
       : options.chosenActionText;
 
+  const visitedParagraphNumbers = Array.from(
+    new Set<number>([
+      ...state.history.map((entry) => entry.number),
+      ...(state.currentParagraph ? [state.currentParagraph.number] : []),
+    ]),
+  );
+
+  const itemDetails = state.inventory.map((item) => {
+    const mods = item.modifiers ?? inferItemModifiers(item.name);
+    const modLabel = formatSlotModifiersLabel(mods);
+    const consumable = resolveConsumableEffects(item);
+    const consumableLabel = consumable
+      ? ` [расходуемое: ${formatConsumableEffectSummary(consumable)}${consumable.combatUsable ? ', можно в бою' : ''}]`
+      : '';
+    return `${item.name}${modLabel}${consumableLabel}`;
+  });
+
   return {
     questTitle: `${state.questPassport.title} — ${state.questPassport.premise}`,
     visitedCount,
@@ -724,10 +889,15 @@ export function buildTurnPromptFromState(
     paragraphsSinceLastCombat: state.paragraphsSinceLastCombat ?? 0,
     chronicleMemory: state.chronicleMemory,
     clues: state.clues,
+    usedClues: state.usedClues,
     heroOrigin: state.heroOrigin,
     actsPlan: state.questPassport.actsPlan,
     finalBossDefeated: Boolean(state.finalBossDefeated),
+    currentParagraphNumber: state.currentParagraph?.number,
+    visitedParagraphNumbers,
+    earlierHistoryDigest,
     historySummary,
+    itemDetails,
     playerState: {
       skill: state.hero.skill.current,
       maxSkill: state.hero.skill.max,
@@ -863,6 +1033,46 @@ export function normalizeGeneratedParagraph(
   const cleanStringArray = (val: unknown): string[] =>
     Array.isArray(val) ? val.map((item) => String(item).trim()).filter(Boolean) : [];
 
+  const normalizedItemModifiers: ItemModifierSpec[] = [];
+  if (sc && Array.isArray(sc.itemModifiers)) {
+    for (const rawMod of sc.itemModifiers) {
+      if (!rawMod || typeof rawMod !== 'object') continue;
+      const itemName = typeof rawMod.itemName === 'string' ? rawMod.itemName.trim() : '';
+      if (!itemName) continue;
+      const cleanMods = sanitizeInventoryItemModifiers({
+        attackBonus: typeof rawMod.attackBonus === 'number' ? rawMod.attackBonus : undefined,
+        armorBonus: typeof rawMod.armorBonus === 'number' ? rawMod.armorBonus : undefined,
+        luckThresholdBonus:
+          typeof rawMod.luckThresholdBonus === 'number' ? rawMod.luckThresholdBonus : undefined,
+      });
+      const cleanCons = sanitizeConsumableEffects({
+        staminaDelta:
+          typeof rawMod.staminaRestore === 'number' ? rawMod.staminaRestore : undefined,
+        luckDelta: typeof rawMod.luckRestore === 'number' ? rawMod.luckRestore : undefined,
+        skillDelta: typeof rawMod.skillRestore === 'number' ? rawMod.skillRestore : undefined,
+        combatUsable: rawMod.combatUsable === true,
+      });
+      const description =
+        typeof rawMod.description === 'string' && rawMod.description.trim()
+          ? rawMod.description.trim()
+          : undefined;
+      normalizedItemModifiers.push({
+        itemName,
+        ...(cleanMods?.attackBonus ? { attackBonus: cleanMods.attackBonus } : {}),
+        ...(cleanMods?.armorBonus ? { armorBonus: cleanMods.armorBonus } : {}),
+        ...(cleanMods?.luckThresholdBonus
+          ? { luckThresholdBonus: cleanMods.luckThresholdBonus }
+          : {}),
+        ...(rawMod.isConsumable === true || cleanCons ? { isConsumable: true } : {}),
+        ...(cleanCons?.staminaDelta ? { staminaRestore: cleanCons.staminaDelta } : {}),
+        ...(cleanCons?.luckDelta ? { luckRestore: cleanCons.luckDelta } : {}),
+        ...(cleanCons?.skillDelta ? { skillRestore: cleanCons.skillDelta } : {}),
+        ...(cleanCons?.combatUsable ? { combatUsable: true } : {}),
+        ...(description ? { description } : {}),
+      });
+    }
+  }
+
   const effects: ParagraphEffects | undefined = sc
     ? {
         staminaDelta: typeof sc.staminaDelta === 'number' ? Math.round(sc.staminaDelta) : 0,
@@ -885,6 +1095,9 @@ export function normalizeGeneratedParagraph(
           typeof sc.provisionsDelta === 'number' ? Math.round(sc.provisionsDelta) : 0,
         itemsAdded: cleanStringArray(sc.itemsAdded),
         itemsRemoved: cleanStringArray(sc.itemsRemoved),
+        ...(normalizedItemModifiers.length > 0
+          ? { itemModifiers: normalizedItemModifiers }
+          : {}),
         worldAnchorsAdded: cleanStringArray(sc.worldAnchorsAdded),
         chronicleFactsAdded: cleanStringArray(sc.chronicleFactsAdded),
         cluesAdded: cleanStringArray(sc.cluesAdded),
@@ -1286,10 +1499,49 @@ export interface GenerateParagraphRequest {
 }
 
 /**
+ * Извлекает JSON из ответа модели: поддерживает чистый JSON, markdown-блоки ```json ... ```
+ * и обрамлённый текстом объект `{ ... }`.
+ */
+export function extractJsonFromModelText(rawText: string): unknown {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    throw new Error('Empty model response text');
+  }
+
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    // Попробуем очистить markdown-обёртку ```json ... ```
+  }
+
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch && fenceMatch[1]) {
+    const insideFence = fenceMatch[1].trim();
+    if (insideFence) {
+      try {
+        return JSON.parse(insideFence);
+      } catch {
+        // Пробуем вырезать внешний JSON-объект
+      }
+    }
+  }
+
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    const sliced = trimmed.slice(firstBrace, lastBrace + 1);
+    return JSON.parse(sliced);
+  }
+
+  return JSON.parse(trimmed);
+}
+
+/**
  * Запрашивает следующий параграф у Gemini API.
  * Создаёт new GoogleGenAI({ apiKey }) непосредственно перед запросом, чтобы
  * подхватить актуальный ключ.
  * При ошибке 404 или 429 автоматически пробует следующую модель из STORY_MODEL_CANDIDATES.
+ * При пустом ответе, битом JSON или транзиентной ошибке автоматически выполняет 1 повторный запрос.
  * При ошибке не модифицирует переданный GameState, позволяя повторить запрос («Перепечатать страницу»).
  */
 export async function generateNextParagraph(
@@ -1316,106 +1568,133 @@ export async function generateNextParagraph(
   const ai: StoryGenerateContentClient =
     request.client ?? new GoogleGenAI({ apiKey });
 
-  const modelsToTry = cachedWorkingModel
-    ? [cachedWorkingModel, ...STORY_MODEL_CANDIDATES.filter((m) => m !== cachedWorkingModel)]
-    : [...STORY_MODEL_CANDIDATES];
-
-  let rawResponseText: string | undefined;
-  let lastError: unknown = null;
-
-  for (const modelName of modelsToTry) {
-    try {
-      const response = await ai.models.generateContent({
-        model: modelName,
-        contents: userPrompt,
-        config: {
-          systemInstruction: GAMEBOOK_SYSTEM_PROMPT,
-          responseMimeType: 'application/json',
-          responseSchema: PARAGRAPH_RESPONSE_SCHEMA,
-        },
-      });
-      rawResponseText = response.text;
-      cachedWorkingModel = modelName;
-      lastError = null;
-      break;
-    } catch (error) {
-      lastError = error;
-      if (cachedWorkingModel === modelName) {
-        cachedWorkingModel = null;
-      }
-      if (isProxyGenerationDisabledError(error)) {
-        break;
-      }
-      // При коде 404 или 429 обязательно пробуем следующую модель из цепочки STORY_MODEL_CANDIDATES
-      if (!isRetryableModelStatusError(error) && isApiKeyInvalidOrNotFoundError(error)) {
-        break;
-      }
-    }
-  }
-
-  if (lastError) {
-    if (isProxyGenerationDisabledError(lastError)) {
-      const promptMsg = await handleProxyGenerationDisabledError();
-      throw new StoryGeneratorError(
-        promptMsg,
-        'INVALID_API_KEY',
-        { requiresKeyReselection: true, cause: lastError },
-      );
-    }
-
-    if (isApiKeyInvalidOrNotFoundError(lastError)) {
-      markPlatformApiKeyInvalid();
-      throw new StoryGeneratorError(
-        SELECT_KEY_PROMPT_MESSAGE,
-        'INVALID_API_KEY',
-        { requiresKeyReselection: true, cause: lastError },
-      );
-    }
-
-    const detail = formatGeminiErrorMessage(lastError);
-    throw new StoryGeneratorError(
-      `Типографский станок временно остановился (${detail}). Состояние вашего героя сохранено — нажмите «Перепечатать страницу».`,
-      'API_REQUEST_FAILED',
-      { cause: lastError },
-    );
-  }
-
-  if (!rawResponseText || !rawResponseText.trim()) {
-    throw new StoryGeneratorError(
-      'Типография выдала пустой лист. Нажмите «Перепечатать страницу» для повторного набора.',
-      'INVALID_JSON_RESPONSE',
-    );
-  }
-
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(rawResponseText.trim());
-  } catch (error) {
-    throw new StoryGeneratorError(
-      'Наборщик допустил опечатку в гранках (ошибка разбора JSON). Нажмите «Перепечатать страницу».',
-      'INVALID_JSON_RESPONSE',
-      { cause: error },
-    );
-  }
-
   const usedNumbers = request.state.history.map((h) => h.number);
   if (request.state.currentParagraph) {
     usedNumbers.push(request.state.currentParagraph.number);
   }
 
-  return normalizeGeneratedParagraph(parsedJson, {
-    requestedParagraphNumber: request.targetParagraph,
-    usedParagraphNumbers: usedNumbers,
-    currentInventory: request.state.inventory,
-    visitedCount: promptParams.visitedCount,
-    narrativeMode: promptParams.narrativeMode,
-    paragraphsSinceLastCombat: request.state.paragraphsSinceLastCombat,
-    clues: request.state.clues,
-    actsPlan: request.state.questPassport.actsPlan,
-    finalBossDefeated: Boolean(request.state.finalBossDefeated),
-    playerStamina: request.state.hero.stamina.current,
-    playerProvisions: request.state.hero.provisions,
-  });
+  const maxAttempts = 2;
+  let lastCaughtError: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const modelsToTry = cachedWorkingModel
+      ? [cachedWorkingModel, ...STORY_MODEL_CANDIDATES.filter((m) => m !== cachedWorkingModel)]
+      : [...STORY_MODEL_CANDIDATES];
+
+    let rawResponseText: string | undefined;
+    let modelLoopError: unknown = null;
+
+    for (const modelName of modelsToTry) {
+      try {
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: userPrompt,
+          config: {
+            systemInstruction: GAMEBOOK_SYSTEM_PROMPT,
+            responseMimeType: 'application/json',
+            responseSchema: PARAGRAPH_RESPONSE_SCHEMA,
+          },
+        });
+        rawResponseText = response.text;
+        cachedWorkingModel = modelName;
+        modelLoopError = null;
+        break;
+      } catch (error) {
+        modelLoopError = error;
+        if (cachedWorkingModel === modelName) {
+          cachedWorkingModel = null;
+        }
+        if (isProxyGenerationDisabledError(error)) {
+          break;
+        }
+        if (!isRetryableModelStatusError(error) && isApiKeyInvalidOrNotFoundError(error)) {
+          break;
+        }
+      }
+    }
+
+    if (modelLoopError) {
+      if (isProxyGenerationDisabledError(modelLoopError)) {
+        const promptMsg = await handleProxyGenerationDisabledError();
+        throw new StoryGeneratorError(
+          promptMsg,
+          'INVALID_API_KEY',
+          { requiresKeyReselection: true, cause: modelLoopError },
+        );
+      }
+
+      if (isApiKeyInvalidOrNotFoundError(modelLoopError)) {
+        markPlatformApiKeyInvalid();
+        throw new StoryGeneratorError(
+          SELECT_KEY_PROMPT_MESSAGE,
+          'INVALID_API_KEY',
+          { requiresKeyReselection: true, cause: modelLoopError },
+        );
+      }
+
+      lastCaughtError = modelLoopError;
+      if (attempt < maxAttempts) {
+        continue;
+      }
+
+      const detail = formatGeminiErrorMessage(modelLoopError);
+      throw new StoryGeneratorError(
+        `Типографский станок временно остановился (${detail}). Состояние вашего героя сохранено — нажмите «Перепечатать страницу».`,
+        'API_REQUEST_FAILED',
+        { cause: modelLoopError },
+      );
+    }
+
+    if (!rawResponseText || !rawResponseText.trim()) {
+      lastCaughtError = new StoryGeneratorError(
+        'Типография выдала пустой лист. Нажмите «Перепечатать страницу» для повторного набора.',
+        'INVALID_JSON_RESPONSE',
+      );
+      if (attempt < maxAttempts) {
+        continue;
+      }
+      throw lastCaughtError;
+    }
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = extractJsonFromModelText(rawResponseText);
+    } catch (error) {
+      lastCaughtError = new StoryGeneratorError(
+        'Наборщик допустил опечатку в гранках (ошибка разбора JSON). Нажмите «Перепечатать страницу».',
+        'INVALID_JSON_RESPONSE',
+        { cause: error },
+      );
+      if (attempt < maxAttempts) {
+        continue;
+      }
+      throw lastCaughtError;
+    }
+
+    try {
+      return normalizeGeneratedParagraph(parsedJson, {
+        requestedParagraphNumber: request.targetParagraph,
+        usedParagraphNumbers: usedNumbers,
+        currentInventory: request.state.inventory,
+        visitedCount: promptParams.visitedCount,
+        narrativeMode: promptParams.narrativeMode,
+        paragraphsSinceLastCombat: request.state.paragraphsSinceLastCombat,
+        clues: request.state.clues,
+        actsPlan: request.state.questPassport.actsPlan,
+        finalBossDefeated: Boolean(request.state.finalBossDefeated),
+        playerStamina: request.state.hero.stamina.current,
+        playerProvisions: request.state.hero.provisions,
+      });
+    } catch (error) {
+      lastCaughtError = error;
+      if (attempt < maxAttempts) {
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  throw lastCaughtError;
 }
 
 export interface GenerateStoryActsPlanRequest {
@@ -1426,7 +1705,8 @@ export interface GenerateStoryActsPlanRequest {
 }
 
 /**
- * Генерирует пятиактный план квеста (StoryActsPlan) перед стартовым § 1 для AI-книги.
+ * Генерирует пятиактный план квеста (StoryActsPlan) перед стартовым § 1 для AI-книги
+ * с извлечением JSON из code-fence и 1 автоматическим повтором при сбое ответа.
  */
 export async function generateStoryActsPlan(
   request: GenerateStoryActsPlanRequest,
@@ -1444,91 +1724,111 @@ export async function generateStoryActsPlan(
   const ai: StoryGenerateContentClient =
     request.client ?? new GoogleGenAI({ apiKey });
 
-  const modelsToTry = cachedWorkingModel
-    ? [cachedWorkingModel, ...STORY_MODEL_CANDIDATES.filter((m) => m !== cachedWorkingModel)]
-    : [...STORY_MODEL_CANDIDATES];
+  const maxAttempts = 2;
+  let lastCaughtError: unknown = null;
 
-  let rawResponseText: string | undefined;
-  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const modelsToTry = cachedWorkingModel
+      ? [cachedWorkingModel, ...STORY_MODEL_CANDIDATES.filter((m) => m !== cachedWorkingModel)]
+      : [...STORY_MODEL_CANDIDATES];
 
-  for (const modelName of modelsToTry) {
+    let rawResponseText: string | undefined;
+    let modelLoopError: unknown = null;
+
+    for (const modelName of modelsToTry) {
+      try {
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: buildActsPlanPrompt(request.questPassport, request.heroOrigin),
+          config: {
+            systemInstruction:
+              'Ты — архитектор сюжета интерактивной фэнтези-книги-игры в духе 1990-х годов. Верни строгий JSON пятиактного плана без пояснений.',
+            responseMimeType: 'application/json',
+            responseSchema: ACTS_PLAN_RESPONSE_SCHEMA,
+          },
+        });
+        rawResponseText = response.text;
+        cachedWorkingModel = modelName;
+        modelLoopError = null;
+        break;
+      } catch (error) {
+        modelLoopError = error;
+        if (cachedWorkingModel === modelName) {
+          cachedWorkingModel = null;
+        }
+        if (isProxyGenerationDisabledError(error)) {
+          break;
+        }
+        if (!isRetryableModelStatusError(error) && isApiKeyInvalidOrNotFoundError(error)) {
+          break;
+        }
+      }
+    }
+
+    if (modelLoopError) {
+      if (isProxyGenerationDisabledError(modelLoopError)) {
+        const promptMsg = await handleProxyGenerationDisabledError();
+        throw new StoryGeneratorError(
+          promptMsg,
+          'INVALID_API_KEY',
+          { requiresKeyReselection: true, cause: modelLoopError },
+        );
+      }
+
+      if (isApiKeyInvalidOrNotFoundError(modelLoopError)) {
+        markPlatformApiKeyInvalid();
+        throw new StoryGeneratorError(
+          SELECT_KEY_PROMPT_MESSAGE,
+          'INVALID_API_KEY',
+          { requiresKeyReselection: true, cause: modelLoopError },
+        );
+      }
+
+      lastCaughtError = modelLoopError;
+      if (attempt < maxAttempts) {
+        continue;
+      }
+
+      const detail = formatGeminiErrorMessage(modelLoopError);
+      throw new StoryGeneratorError(
+        `Не удалось сформировать план глав книги (${detail}).`,
+        'API_REQUEST_FAILED',
+        { cause: modelLoopError },
+      );
+    }
+
+    if (!rawResponseText || !rawResponseText.trim()) {
+      lastCaughtError = new StoryGeneratorError(
+        'Модель вернула пустой план глав.',
+        'INVALID_JSON_RESPONSE',
+      );
+      if (attempt < maxAttempts) {
+        continue;
+      }
+      throw lastCaughtError;
+    }
+
+    let parsedJson: unknown;
     try {
-      const response = await ai.models.generateContent({
-        model: modelName,
-        contents: buildActsPlanPrompt(request.questPassport, request.heroOrigin),
-        config: {
-          systemInstruction:
-            'Ты — архитектор сюжета интерактивной фэнтези-книги-игры в духе 1990-х годов. Верни строгий JSON пятиактного плана без пояснений.',
-          responseMimeType: 'application/json',
-          responseSchema: ACTS_PLAN_RESPONSE_SCHEMA,
-        },
-      });
-      rawResponseText = response.text;
-      cachedWorkingModel = modelName;
-      lastError = null;
-      break;
+      parsedJson = extractJsonFromModelText(rawResponseText);
     } catch (error) {
-      lastError = error;
-      if (cachedWorkingModel === modelName) {
-        cachedWorkingModel = null;
-      }
-      if (isProxyGenerationDisabledError(error)) {
-        break;
-      }
-      if (!isRetryableModelStatusError(error) && isApiKeyInvalidOrNotFoundError(error)) {
-        break;
-      }
-    }
-  }
-
-  if (lastError) {
-    if (isProxyGenerationDisabledError(lastError)) {
-      const promptMsg = await handleProxyGenerationDisabledError();
-      throw new StoryGeneratorError(
-        promptMsg,
-        'INVALID_API_KEY',
-        { requiresKeyReselection: true, cause: lastError },
+      lastCaughtError = new StoryGeneratorError(
+        'Ошибка разбора JSON при построении плана глав.',
+        'INVALID_JSON_RESPONSE',
+        { cause: error },
       );
+      if (attempt < maxAttempts) {
+        continue;
+      }
+      throw lastCaughtError;
     }
 
-    if (isApiKeyInvalidOrNotFoundError(lastError)) {
-      markPlatformApiKeyInvalid();
-      throw new StoryGeneratorError(
-        SELECT_KEY_PROMPT_MESSAGE,
-        'INVALID_API_KEY',
-        { requiresKeyReselection: true, cause: lastError },
-      );
-    }
-
-    const detail = formatGeminiErrorMessage(lastError);
-    throw new StoryGeneratorError(
-      `Не удалось сформировать план глав книги (${detail}).`,
-      'API_REQUEST_FAILED',
-      { cause: lastError },
+    return normalizeStoryActsPlan(
+      parsedJson,
+      request.questPassport,
+      request.heroOrigin,
     );
   }
 
-  if (!rawResponseText || !rawResponseText.trim()) {
-    throw new StoryGeneratorError(
-      'Модель вернула пустой план глав.',
-      'INVALID_JSON_RESPONSE',
-    );
-  }
-
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(rawResponseText.trim());
-  } catch (error) {
-    throw new StoryGeneratorError(
-      'Ошибка разбора JSON при построении плана глав.',
-      'INVALID_JSON_RESPONSE',
-      { cause: error },
-    );
-  }
-
-  return normalizeStoryActsPlan(
-    parsedJson,
-    request.questPassport,
-    request.heroOrigin,
-  );
+  throw lastCaughtError;
 }

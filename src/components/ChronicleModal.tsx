@@ -4,13 +4,19 @@
  * без теней, цветных акцентов и полупрозрачных подложек.
  */
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type {
   AdventureMetrics,
   ChronicleMemory,
   HistoryEntry,
 } from '../types/game';
-import { isEinkBackKey } from '../utils/einkHardwareKeys';
+import {
+  isEinkBackKey,
+  isEinkBackwardKey,
+  isEinkEditableTarget,
+  isEinkForwardKey,
+  performEinkPageStep,
+} from '../utils/einkHardwareKeys';
 import {
   MAX_CHRONICLE_KEY_FACTS,
   MAX_CLUES,
@@ -45,12 +51,29 @@ export function ChronicleModal({
   totalWorldAnchors,
   isCompleted = false,
 }: ChronicleModalProps) {
+  const modalBackdropRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isEinkBackKey(event.key)) {
         event.preventDefault();
         onClose();
+        return;
+      }
+      if (isEinkEditableTarget(event.target)) return;
+      if (isEinkForwardKey(event.key)) {
+        event.preventDefault();
+        performEinkPageStep('forward', {
+          root: modalBackdropRef.current,
+          hasOpenModal: true,
+        });
+      } else if (isEinkBackwardKey(event.key)) {
+        event.preventDefault();
+        performEinkPageStep('backward', {
+          root: modalBackdropRef.current,
+          hasOpenModal: true,
+        });
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -85,6 +108,7 @@ export function ChronicleModal({
 
   return (
     <div
+      ref={modalBackdropRef}
       className="fixed inset-0 z-50 bg-[#FFFFFF] flex items-center justify-center p-2.5 overflow-y-auto"
       role="dialog"
       aria-modal="true"
@@ -93,6 +117,7 @@ export function ChronicleModal({
       onClick={onClose}
     >
       <div
+        data-eink-scroll-container="true"
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-[512px] max-h-[94dvh] overflow-y-auto bg-[#FFFFFF] border-4 border-double border-[#000000] px-3 pb-3 pt-0 flex flex-col gap-3"
       >
@@ -259,7 +284,7 @@ export function ChronicleModal({
               Вы находитесь на самом первом параграфе книги.
             </p>
           ) : (
-            <ol className="space-y-1.5 max-h-56 overflow-y-auto pr-1 text-xs">
+            <ol className="space-y-1.5 text-xs">
               {history.map((entry, idx) => {
                 const displaySummary = entry.summary
                   ? normalizeDiarySummaryForDisplay(entry.summary)

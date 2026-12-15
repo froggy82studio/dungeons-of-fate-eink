@@ -24,12 +24,21 @@ export interface InventoryItemModifiers {
   readonly luckThresholdBonus?: number;
 }
 
+export interface ConsumableEffects {
+  readonly staminaDelta?: number;
+  readonly luckDelta?: number;
+  readonly skillDelta?: number;
+  readonly combatUsable?: boolean;
+}
+
 export interface InventoryItem {
   readonly id: string;
   readonly name: string;
   readonly description?: string;
   readonly isQuestItem?: boolean;
   readonly modifiers?: InventoryItemModifiers;
+  readonly isConsumable?: boolean;
+  readonly consumableEffect?: ConsumableEffects;
 }
 
 export type HeroOriginId =
@@ -133,6 +142,19 @@ export interface BattleScrollDefinition {
   readonly heroStaminaHeal: number;
 }
 
+export interface ItemModifierSpec {
+  readonly itemName: string;
+  readonly attackBonus?: number;
+  readonly armorBonus?: number;
+  readonly luckThresholdBonus?: number;
+  readonly isConsumable?: boolean;
+  readonly staminaRestore?: number;
+  readonly luckRestore?: number;
+  readonly skillRestore?: number;
+  readonly combatUsable?: boolean;
+  readonly description?: string;
+}
+
 export interface ParagraphEffects {
   readonly staminaDelta?: number;
   readonly skillDelta?: number;
@@ -144,6 +166,7 @@ export interface ParagraphEffects {
   readonly provisionsDelta?: number;
   readonly itemsAdded?: readonly string[];
   readonly itemsRemoved?: readonly string[];
+  readonly itemModifiers?: readonly ItemModifierSpec[];
   readonly cluesAdded?: readonly string[];
   readonly cluesRemoved?: readonly string[];
   readonly worldAnchorsAdded?: readonly string[];
@@ -209,10 +232,11 @@ export interface DiceLogEntry {
   readonly id: string;
   readonly timestamp: string;
   readonly label: string;
-  readonly dice: readonly [number, number] | readonly [number];
+  readonly dice: readonly [number, number] | readonly [number] | readonly [];
   readonly modifier: number;
   readonly total: number;
   readonly outcome?: string;
+  readonly entryType?: 'roll' | 'event';
 }
 
 export interface StoryActsPlan {
@@ -222,6 +246,7 @@ export interface StoryActsPlan {
   readonly midGuardian: string;
   readonly finalBoss: string;
   readonly victoryCondition: string;
+  readonly coverPrompt?: string;
 }
 
 export interface QuestPassport {
@@ -267,6 +292,9 @@ export interface HeroEquipmentSlots {
   readonly weapon: string | null;
   readonly armor: string | null;
   readonly shield: string | null;
+  readonly weaponModifiers?: InventoryItemModifiers;
+  readonly armorModifiers?: InventoryItemModifiers;
+  readonly shieldModifiers?: InventoryItemModifiers;
   readonly hasBackpack: boolean;
   readonly hasFlask: boolean;
 }
@@ -328,6 +356,7 @@ export interface CombatResolutionOutcome {
   readonly hero: HeroStats;
   readonly combat: CombatState;
   readonly roundResult: CombatRoundResult;
+  readonly luckCheckResult?: CheckResult;
 }
 
 export interface EquipmentBonuses {

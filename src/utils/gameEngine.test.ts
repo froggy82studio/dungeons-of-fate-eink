@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type {
   Enemy,
+  GameState,
   HeroStats,
   KeyValueStorage,
   ParagraphChoice,
@@ -17,7 +18,9 @@ import {
   classifyEquipmentSlotItem,
   clearAutosave,
   computeEquipmentBonuses,
+  consumeInventoryItem,
   consumeProvision,
+  canUseConsumableItem,
   countBookUniqueWorldAnchors,
   createDefaultEquippedGear,
   createInitialGameState,
@@ -3762,4 +3765,236 @@ test('Защиты кульминации в gameEngine и offlineBookValidator:
   assert.equal(cleanBossReport.valid, true, cleanBossReport.errors.join(' | '));
   assert.equal(cleanBossReport.stats.finalBossParagraph, 59);
   assert.deepEqual(cleanBossReport.stats.bossBypassVictoryEndings, []);
+});
+
+test('Улучшения движка: реальный бросок luckCheckResult, зелья consumeInventoryItem, явные itemModifiers и совместная ресурсная проверка графа', async () => {
+  const { validateOfflineBookGraph } = await import('./offlineBookValidator');
+
+  // 1. applyLuckInCombat возвращает реальные кости luckCheckResult
+  const rng = createDiceQueueRng([2, 3]); // сумма 5 <= 9
+  const baseHero: HeroStats = {
+    skill: { current: 9, max: 9 },
+    stamina: { current: 16, max: 20 },
+    luck: { current: 9, max: 9 },
+    gold: 10,
+    provisions: 2,
+  };
+  const enemy: Enemy = {
+    id: 'luck-foe',
+    name: 'Тролль',
+    skill: 8,
+    stamina: 8,
+    maxStamina: 8,
+  };
+  const combat0 = initCombatState(enemy, 25);
+  const combatAfterRound = {
+    ...combat0,
+    round: 1,
+    canTestLuckThisRound: true,
+    history: [
+      {
+        round: 1,
+        heroRoll: [5, 5] as const,
+        heroAttackStrength: 19,
+        enemyRoll: [2, 2] as const,
+        enemyAttackStrength: 12,
+        outcome: 'hero_hit' as const,
+        heroDamageTaken: 0,
+        enemyDamageTaken: 2,
+        summary: 'Удар героя.',
+      },
+    ],
+    enemy: { ...enemy, stamina: 6 },
+  };
+  const luckOutcome = applyLuckInCombat(baseHero, combatAfterRound, rng);
+  assert.ok(luckOutcome.luckCheckResult);
+  assert.deepEqual(luckOutcome.luckCheckResult?.roll, [2, 3]);
+  assert.equal(luckOutcome.luckCheckResult?.rollTotal, 5);
+  assert.equal(luckOutcome.luckCheckResult?.targetValue, 9);
+  assert.equal(luckOutcome.luckCheckResult?.success, true);
+  assert.equal(luckOutcome.hero.luck.current, 8);
+
+  // 2. Расходуемые зелья и эликсиры (consumeInventoryItem & canUseConsumableItem)
+  let itemState: GameState = {
+    ...createInitialGameState(),
+    phase: 'reading',
+    hero: {
+      skill: { current: 8, max: 9 },
+      stamina: { current: 10, max: 18 },
+      luck: { current: 6, max: 9 },
+      gold: 10,
+      provisions: 1,
+    },
+    inventory: [
+      { id: 'pot-1', name: 'Целебное зелье', description: 'Лечит раны' },
+      {
+        id: 'pot-2',
+        name: 'Склянка боевой ярости',
+        description: 'Можно пить в бою',
+        isConsumable: true,
+        consumableEffect: { staminaDelta: 4, skillDelta: 2, combatUsable: true },
+      },
+    ],
+  };
+
+  assert.equal(canUseConsumableItem(itemState, itemState.inventory[0]!), true);
+  itemState = consumeInventoryItem(itemState, 'Целебное зелье');
+  assert.equal(itemState.hero.stamina.current, 14);
+  assert.equal(itemState.inventory.length, 1);
+
+  // Внезапно начавшийся бой блокирует небоевые зелья, но разрешает combatUsable
+  const combatItemState = {
+    ...itemState,
+    phase: 'combat' as const,
+    combat: initCombatState(enemy, 30),
+  };
+  assert.equal(
+    canUseConsumableItem(combatItemState, { name: 'Целебное зелье' }),
+    false,
+  );
+  assert.equal(
+    canUseConsumableItem(combatItemState, combatItemState.inventory[0]!),
+    true,
+  );
+  const afterCombatPotion = consumeInventoryItem(combatItemState, 'pot-2');
+  assert.equal(afterCombatPotion.hero.stamina.current, 18); // ограничено max=18
+  assert.equal(afterCombatPotion.hero.skill.current, 9); // ограничено max=9
+  assert.equal(afterCombatPotion.inventory.length, 0);
+
+  // 3. Явные itemModifiers от AI сохраняются на слотах, в инвентаре и через normalizeLoadedGameState
+  const modState0 = createInitialGameState();
+  const modState1 = applyParagraphEffects(modState0, {
+    staminaDelta: 0,
+    luckDelta: 0,
+    goldDelta: 0,
+    itemsAdded: ['Клинок Зари', 'Талисман Совы'],
+    itemsRemoved: [],
+    itemModifiers: [
+      { itemName: 'Клинок Зари', attackBonus: 2, description: 'Пылает в темноте' },
+      { itemName: 'Талисман Совы', luckThresholdBonus: 1, description: 'Помогает с проверками' },
+    ],
+  });
+  assert.equal(modState1.equippedGear?.weapon, 'Клинок Зари');
+  assert.deepEqual(modState1.equippedGear?.weaponModifiers, { attackBonus: 2 });
+  const bonuses = computeEquipmentBonuses(modState1.inventory, modState1.equippedGear);
+  assert.equal(bonuses.attackBonus, 2);
+  assert.equal(bonuses.luckThresholdBonus, 1);
+
+  const reloaded = normalizeLoadedGameState(JSON.parse(JSON.stringify(modState1)));
+  assert.ok(reloaded);
+  assert.deepEqual(reloaded?.equippedGear?.weaponModifiers, { attackBonus: 2 });
+  assert.deepEqual(
+    reloaded?.inventory.find((i) => i.name === 'Талисман Совы')?.modifiers,
+    { luckThresholdBonus: 1 },
+  );
+
+  // Снятие оружия очищает weaponModifiers
+  const disarmed = applyParagraphEffects(reloaded!, {
+    staminaDelta: 0,
+    luckDelta: 0,
+    goldDelta: 0,
+    itemsAdded: [],
+    itemsRemoved: ['Клинок Зари'],
+  });
+  assert.equal(disarmed.equippedGear?.weapon, null);
+  assert.equal(disarmed.equippedGear?.weaponModifiers, undefined);
+
+  // 4. Совместная проверка ресурсов в validateOfflineBookGraph ловит взаимоисключающие ветки
+  const incompatibleBook = {
+    id: 'joint-resource-fail',
+    title: 'Конфликт ресурсов',
+    subtitle: 'Тест',
+    synopsis: 'Тест',
+    coverImage: '/covers/black-fortress.jpg',
+    paragraphsCount: 5,
+    estimatedSteps: '4',
+    paragraphsMap: {
+      1: {
+        number: 1,
+        content: ['Старт'],
+        choices: [
+          { id: 'c1', text: 'Взять улику', targetParagraph: 2, type: 'normal' as const },
+          { id: 'c2', text: 'Взять золото', targetParagraph: 3, type: 'normal' as const },
+        ],
+      },
+      2: {
+        number: 2,
+        content: ['Улика без золота'],
+        effects: { cluesAdded: ['Ключ'], goldDelta: -10 },
+        choices: [{ id: 'c2-4', text: 'К воротам', targetParagraph: 4, type: 'normal' as const }],
+      },
+      3: {
+        number: 3,
+        content: ['Золото без улики'],
+        effects: { goldDelta: 10 },
+        choices: [{ id: 'c3-4', text: 'К воротам', targetParagraph: 4, type: 'normal' as const }],
+      },
+      4: {
+        number: 4,
+        content: ['Ворота требуют сразу и улику, и 15 золота'],
+        choices: [
+          {
+            id: 'c4-5',
+            text: 'Войти к победе',
+            targetParagraph: 5,
+            type: 'clue_required' as const,
+            requiredClue: 'Ключ',
+            requiredGold: 15,
+          },
+          {
+            id: 'c4-dead',
+            text: 'Уйти ни с чем',
+            targetParagraph: 5,
+            type: 'normal' as const,
+          },
+        ],
+      },
+      5: {
+        number: 5,
+        content: ['Финал'],
+        isEnding: 'victory' as const,
+        endingCause: 'victory' as const,
+        illustrationUrl: '/engravings/ending-victory.jpg',
+        choices: [],
+      },
+    },
+  };
+  // Делаем § 4 единственным путём через замок (убираем c4-dead и ставим тупиковый провал для 2-й ветки)
+  incompatibleBook.paragraphsMap[4] = {
+    number: 4,
+    content: ['Ворота требуют и улику, и золото'],
+    choices: [
+      {
+        id: 'c4-5',
+        text: 'Войти к победе',
+        targetParagraph: 5,
+        type: 'clue_required' as const,
+        requiredClue: 'Ключ',
+        requiredGold: 15,
+      },
+    ],
+  };
+
+  const incompatibleReport = validateOfflineBookGraph(incompatibleBook, {
+    minParagraphs: 1,
+    maxParagraphs: 10,
+    minVictoryEndings: 1,
+    minDefeatEndings: 0,
+    minTrapEndings: 0,
+    minCombats: 0,
+    minLoreNotes: 0,
+    minClues: 0,
+    minAct1WorldAnchors: 0,
+    minDelayedWorldAnchors: 0,
+    minItemChoices: 0,
+    minItemConsumptions: 0,
+    enforceLiteraryVolume: false,
+    enforceMandatoryFinalBoss: false,
+  });
+  assert.equal(incompatibleReport.valid, false);
+  assert.ok(
+    incompatibleReport.errors.some((err) =>
+      err.includes('единому ресурсно-согласованному пути'),
+    ),
+  );
 });

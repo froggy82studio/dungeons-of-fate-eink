@@ -1,12 +1,12 @@
 /**
  * Одноколоночный портретный книжный экран чтения для E-Ink ридеров (Задачи T179, T181).
- * Построен в единой полосе max-w-[536px] mx-auto bg-[#FFFFFF] с липким верхним HUD,
+ * Построен в единой полосе max-w-[680px] mx-auto bg-[#FFFFFF] с липким верхним HUD,
  * переключателем кегля «Аа», кнопками аппаратного листания, шторкой «Листа приключенца»
  * на непрозрачном фоне и мгновенным сбросом прокрутки вверх при переходе.
  */
 
-import { Clover, Coins, Heart, Sword } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Apple, Clover, Coins, Heart, Sword } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   GameState,
   ParagraphChoice,
@@ -61,6 +61,7 @@ export interface BookSpreadProps {
   readonly onLuckyRerollCombat?: () => void;
   readonly onProceedAfterCombatVictory: (targetParagraph: number) => void;
   readonly onConsumeProvision: () => void;
+  readonly onUseConsumableItem?: (itemName: string) => void;
   readonly onRetryGeneration: () => void;
   readonly onUseOfflineFallbackParagraph: () => void;
   readonly onOpenBookmarks: () => void;
@@ -95,6 +96,7 @@ export function BookSpread({
   onLuckyRerollCombat,
   onProceedAfterCombatVictory,
   onConsumeProvision,
+  onUseConsumableItem,
   onRetryGeneration,
   onUseOfflineFallbackParagraph,
   onOpenBookmarks,
@@ -103,6 +105,7 @@ export function BookSpread({
   onReturnToTitle,
 }: BookSpreadProps) {
   const [isMobileSheetOpen, setIsMobileSheetOpen] = useState<boolean>(false);
+  const sheetBackdropRef = useRef<HTMLDivElement | null>(null);
 
   const {
     phase,
@@ -140,6 +143,21 @@ export function BookSpread({
       if (isEinkBackKey(event.key)) {
         event.preventDefault();
         setIsMobileSheetOpen(false);
+        return;
+      }
+      if (isEinkEditableTarget(event.target)) return;
+      if (isEinkForwardKey(event.key)) {
+        event.preventDefault();
+        performEinkPageStep('forward', {
+          root: sheetBackdropRef.current,
+          hasOpenModal: true,
+        });
+      } else if (isEinkBackwardKey(event.key)) {
+        event.preventDefault();
+        performEinkPageStep('backward', {
+          root: sheetBackdropRef.current,
+          hasOpenModal: true,
+        });
       }
     };
     const handlePopState = () => {
@@ -204,7 +222,7 @@ export function BookSpread({
     : null;
 
   return (
-    <div className="min-h-eink-screen w-full max-w-[536px] mx-auto bg-[#FFFFFF] text-[#000000] flex flex-col justify-between pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+    <div className="min-h-eink-screen w-full max-w-[680px] mx-auto bg-[#FFFFFF] text-[#000000] flex flex-col justify-between pb-[max(0.5rem,env(safe-area-inset-bottom))]">
       {/* Липкий верхний HUD для портретного E-Ink экрана */}
       <div
         data-testid="mobile-sticky-hud"
@@ -215,12 +233,12 @@ export function BookSpread({
           type="button"
           onClick={() => setIsMobileSheetOpen(true)}
           aria-expanded={isMobileSheetOpen}
-          aria-label={`Открыть Лист приключенца: Параграф ${currentParagraphNum}, Акт ${currentActInfo.roman}, Мастерство ${hero.skill.current}, Выносливость ${hero.stamina.current} из ${hero.stamina.max}, Удача ${hero.luck.current}, Золото ${hero.gold}`}
+          aria-label={`Открыть Лист приключенца: Параграф ${currentParagraphNum}, Акт ${currentActInfo.roman}, Мастерство ${hero.skill.current}, Выносливость ${hero.stamina.current} из ${hero.stamina.max}, Удача ${hero.luck.current}, Золото ${hero.gold}, Провизия ${hero.provisions}`}
           data-testid="mobile-stats-bar-trigger"
-          className="w-full min-h-12 px-2 py-1.5 bg-[#FFFFFF] border-2 border-[#000000] flex items-center justify-between gap-1.5 text-left cursor-pointer"
+          className="w-full min-h-12 px-2 py-1.5 bg-[#FFFFFF] border-2 border-[#000000] flex items-center justify-between gap-1 text-left cursor-pointer"
         >
           {/* § N и Акт */}
-          <div className="flex items-center gap-1.5 shrink-0 pr-1.5 border-r border-[#000000]">
+          <div className="flex items-center gap-1 shrink-0 pr-1.5 border-r border-[#000000]">
             <span
               className="font-[var(--font-display)] text-xs font-bold text-[#000000] tracking-wide whitespace-nowrap"
               data-testid="mobile-hud-paragraph"
@@ -236,14 +254,14 @@ export function BookSpread({
           </div>
 
           {/* Числовые показатели характеристик */}
-          <div className="flex items-center justify-evenly flex-1 min-w-0 gap-1.5 font-mono text-xs font-bold tabular-nums text-[#000000]">
+          <div className="flex items-center justify-evenly flex-1 min-w-0 gap-1 font-mono text-[11px] font-bold tabular-nums text-[#000000]">
             <span
               title={`Мастерство: ${hero.skill.current} (нач. ${hero.skill.max})`}
               aria-label={`Мастерство: ${hero.skill.current}`}
               data-testid="mobile-hud-skill"
               className="inline-flex items-center gap-0.5 whitespace-nowrap"
             >
-              <Sword className="w-3.5 h-3.5 stroke-[2.2] text-[#000000] shrink-0" aria-hidden="true" />
+              <Sword className="w-3 h-3 stroke-[2.2] text-[#000000] shrink-0" aria-hidden="true" />
               <span>{hero.skill.current}</span>
             </span>
 
@@ -255,7 +273,7 @@ export function BookSpread({
                 isLowStamina ? 'underline decoration-2' : ''
               }`}
             >
-              <Heart className="w-3.5 h-3.5 stroke-[2.2] text-[#000000] shrink-0" aria-hidden="true" />
+              <Heart className="w-3 h-3 stroke-[2.2] text-[#000000] shrink-0" aria-hidden="true" />
               <span>
                 {hero.stamina.current}/{hero.stamina.max}
               </span>
@@ -267,7 +285,7 @@ export function BookSpread({
               data-testid="mobile-hud-luck"
               className="inline-flex items-center gap-0.5 whitespace-nowrap"
             >
-              <Clover className="w-3.5 h-3.5 stroke-[2.2] text-[#000000] shrink-0" aria-hidden="true" />
+              <Clover className="w-3 h-3 stroke-[2.2] text-[#000000] shrink-0" aria-hidden="true" />
               <span>{hero.luck.current}</span>
             </span>
 
@@ -277,8 +295,18 @@ export function BookSpread({
               data-testid="mobile-hud-gold"
               className="inline-flex items-center gap-0.5 whitespace-nowrap"
             >
-              <Coins className="w-3.5 h-3.5 stroke-[2.2] text-[#000000] shrink-0" aria-hidden="true" />
+              <Coins className="w-3 h-3 stroke-[2.2] text-[#000000] shrink-0" aria-hidden="true" />
               <span>{hero.gold}</span>
+            </span>
+
+            <span
+              title={`Провизия: ${hero.provisions} порц.`}
+              aria-label={`Провизия: ${hero.provisions}`}
+              data-testid="mobile-hud-provisions"
+              className="inline-flex items-center gap-0.5 whitespace-nowrap"
+            >
+              <Apple className="w-3 h-3 stroke-[2.2] text-[#000000] shrink-0" aria-hidden="true" />
+              <span>{hero.provisions}</span>
             </span>
           </div>
 
@@ -344,6 +372,7 @@ export function BookSpread({
       {/* Непрозрачная шторка «Лист приключенца» */}
       {isMobileSheetOpen && (
         <div
+          ref={sheetBackdropRef}
           role="dialog"
           aria-modal="true"
           aria-label="Лист приключенца"
@@ -353,7 +382,7 @@ export function BookSpread({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[536px] mx-auto h-full max-h-[96dvh] bg-[#FFFFFF] border-t-4 border-x-2 border-double border-[#000000] flex flex-col overflow-hidden"
+            className="w-full max-w-[680px] mx-auto h-full max-h-[96dvh] bg-[#FFFFFF] border-t-4 border-x-2 border-double border-[#000000] flex flex-col overflow-hidden"
           >
             <div className="px-3 py-1.5 border-b-2 border-[#000000] flex items-center justify-between gap-2 shrink-0 bg-[#F2F2F2]">
               <div className="w-11 shrink-0" aria-hidden="true" />
@@ -374,7 +403,10 @@ export function BookSpread({
               </button>
             </div>
 
-            <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-y-auto overscroll-contain p-2.5 pb-safe-bottom">
+            <div
+              data-eink-scroll-container="true"
+              className="flex-1 min-h-0 flex flex-col gap-3 overflow-y-auto overscroll-contain p-2.5 pb-safe-bottom"
+            >
               <AdventurerSheet
                 hero={hero}
                 inventory={inventory}
@@ -383,6 +415,7 @@ export function BookSpread({
                 phase={phase}
                 isCombatOngoing={combat?.status === 'ongoing'}
                 onConsumeProvision={onConsumeProvision}
+                onUseConsumableItem={onUseConsumableItem}
                 bookTitle={deriveBookTitleFromTheme(questPassport.title)}
                 heroOrigin={gameState.heroOrigin}
                 originAbilityUsed={gameState.originAbilityUsed}
@@ -400,9 +433,9 @@ export function BookSpread({
         </div>
       )}
 
-      {/* Одноколоночная полоса чтения (без бокового сдвига) */}
-      <main className="w-full px-2.5 py-2.5 flex-1">
-        <div className="bg-[#FFFFFF] border-4 border-double border-[#000000] py-3 flex flex-col justify-between">
+      {/* Одноколоночная полоса чтения без внешней рамки и лишних боковых полей */}
+      <main className="w-full py-2 flex-1">
+        <div className="bg-[#FFFFFF] py-1 flex flex-col justify-between">
           {phase === 'combat' && combat ? (
             <div className="space-y-3 px-2.5">
               {currentParagraph && (
@@ -428,6 +461,7 @@ export function BookSpread({
                 onResolveRound={onResolveCombatRound}
                 onTestLuckInCombat={onTestLuckInCombat}
                 onUseCombatScroll={onUseCombatScroll}
+                onUseConsumableItem={onUseConsumableItem}
                 onFleeCombat={onFleeCombat}
                 onProceedAfterFlee={onProceedAfterFlee}
                 onLuckyRerollRound={onLuckyRerollCombat}
@@ -523,6 +557,7 @@ export function BookSpread({
                 onConfirmPendingStatCheck={onConfirmPendingStatCheck}
                 onLuckyRerollCheck={onLuckyRerollCheck}
                 onStartCombat={currentParagraph.enemy ? onStartCombat : undefined}
+                onConsumeProvision={onConsumeProvision}
                 onRetryGeneration={onRetryGeneration}
                 onRequestKeySelection={onChangeApiKey}
                 onRestartBook={onReturnToTitle}
@@ -570,12 +605,9 @@ export function BookSpread({
       </main>
 
       {/* Компактный нижний колонтитул */}
-      <footer className="w-full px-2.5 pt-1.5 border-t border-[#000000] flex items-center justify-between gap-2 text-[11px] text-[#404040] shrink-0">
+      <footer className="w-full px-3 pt-1.5 border-t border-[#000000] flex items-center justify-between gap-2 text-[11px] text-[#404040] shrink-0">
         <span className="truncate">
           «{deriveBookTitleFromTheme(questPassport.title)}»
-        </span>
-        <span className="font-mono whitespace-nowrap shrink-0">
-          Кнопка Аа · PageUp/Down
         </span>
       </footer>
     </div>

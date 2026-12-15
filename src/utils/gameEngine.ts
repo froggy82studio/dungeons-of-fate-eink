@@ -16,6 +16,7 @@ import type {
   CombatRoundResult,
   CombatState,
   CombatStatus,
+  ConsumableEffects,
   EndingCause,
   EndingSummary,
   EndingType,
@@ -31,6 +32,7 @@ import type {
   InitialHeroRollDetails,
   InventoryItem,
   InventoryItemModifiers,
+  ItemModifierSpec,
   KeyValueStorage,
   NarrativeMode,
   OfflineBookDefinition,
@@ -1492,6 +1494,169 @@ export function classifyEquipmentSlotItem(itemName: string): EquipmentSlotCatego
   return null;
 }
 
+export function sanitizeInventoryItemModifiers(
+  raw?: InventoryItemModifiers | null,
+): InventoryItemModifiers | undefined {
+  if (!raw || typeof raw !== 'object') {
+    return undefined;
+  }
+  const attackBonus =
+    typeof raw.attackBonus === 'number' && Number.isFinite(raw.attackBonus)
+      ? clamp(Math.round(raw.attackBonus), 0, MAX_EQUIPMENT_ATTACK_BONUS)
+      : 0;
+  const armorBonus =
+    typeof raw.armorBonus === 'number' && Number.isFinite(raw.armorBonus)
+      ? clamp(Math.round(raw.armorBonus), 0, MAX_EQUIPMENT_ARMOR_BONUS)
+      : 0;
+  const luckThresholdBonus =
+    typeof raw.luckThresholdBonus === 'number' && Number.isFinite(raw.luckThresholdBonus)
+      ? clamp(Math.round(raw.luckThresholdBonus), 0, MAX_EQUIPMENT_LUCK_THRESHOLD_BONUS)
+      : 0;
+
+  if (attackBonus === 0 && armorBonus === 0 && luckThresholdBonus === 0) {
+    return undefined;
+  }
+
+  return {
+    ...(attackBonus > 0 ? { attackBonus } : {}),
+    ...(armorBonus > 0 ? { armorBonus } : {}),
+    ...(luckThresholdBonus > 0 ? { luckThresholdBonus } : {}),
+  };
+}
+
+export function sanitizeConsumableEffects(
+  raw?: ConsumableEffects | null,
+): ConsumableEffects | undefined {
+  if (!raw || typeof raw !== 'object') {
+    return undefined;
+  }
+  const staminaDelta =
+    typeof raw.staminaDelta === 'number' && Number.isFinite(raw.staminaDelta)
+      ? clamp(Math.round(raw.staminaDelta), 0, 12)
+      : 0;
+  const luckDelta =
+    typeof raw.luckDelta === 'number' && Number.isFinite(raw.luckDelta)
+      ? clamp(Math.round(raw.luckDelta), 0, 4)
+      : 0;
+  const skillDelta =
+    typeof raw.skillDelta === 'number' && Number.isFinite(raw.skillDelta)
+      ? clamp(Math.round(raw.skillDelta), 0, 2)
+      : 0;
+
+  if (staminaDelta === 0 && luckDelta === 0 && skillDelta === 0) {
+    return undefined;
+  }
+
+  return {
+    ...(staminaDelta > 0 ? { staminaDelta } : {}),
+    ...(luckDelta > 0 ? { luckDelta } : {}),
+    ...(skillDelta > 0 ? { skillDelta } : {}),
+    ...(raw.combatUsable === true ? { combatUsable: true } : {}),
+  };
+}
+
+const CONSUMABLE_ITEM_KEYWORD_PATTERN =
+  /зелье|эликсир|настойк|бальзам|отвар|склянк|противояд|лекарств|микстур|нектар|целебн|мазь|живая вода/i;
+
+/**
+ * Распознаёт расходуемый предмет (зелье, эликсир, настойка, противоядие и др.)
+ * по явным полям от AI или по названию, исключая боевые свитки и экипировку.
+ */
+export function resolveConsumableEffects(
+  item: Pick<InventoryItem, 'name' | 'isConsumable' | 'consumableEffect'>,
+): ConsumableEffects | undefined {
+  const explicit = sanitizeConsumableEffects(item.consumableEffect);
+  if (explicit) {
+    return explicit;
+  }
+
+  const norm = normalizeItemName(item.name);
+  if (
+    !norm ||
+    norm.includes('свиток') ||
+    norm === 'меч' ||
+    norm === 'кожаный доспех' ||
+    norm === 'рюкзак' ||
+    norm === 'фляга'
+  ) {
+    return undefined;
+  }
+
+  if (classifyEquipmentSlotItem(item.name) !== null) {
+    return undefined;
+  }
+
+  const matchedKeyword = CONSUMABLE_ITEM_KEYWORD_PATTERN.test(norm);
+  if (!matchedKeyword && item.isConsumable !== true) {
+    return undefined;
+  }
+
+  if (/удач|фортун/i.test(norm)) {
+    return { luckDelta: 2, staminaDelta: 1 };
+  }
+  if (/мастер|силы|ярост/i.test(norm)) {
+    return {
+      skillDelta: 1,
+      ...(/боев|ярост/i.test(norm) ? { combatUsable: true } : {}),
+    };
+  }
+  if (/противояд/i.test(norm)) {
+    return { staminaDelta: 3 };
+  }
+
+  const staminaRestore = /больш|мощн|нектар|живая вода/i.test(norm)
+    ? 6
+    : PROVISION_HEAL_AMOUNT;
+  return {
+    staminaDelta: staminaRestore,
+    ...(/боев/i.test(norm) ? { combatUsable: true } : {}),
+  };
+}
+
+export function formatConsumableEffectSummary(effect: ConsumableEffects): string {
+  const parts: string[] = [];
+  if ((effect.staminaDelta ?? 0) > 0) {
+    parts.push(`+${effect.staminaDelta} Выносл.`);
+  }
+  if ((effect.luckDelta ?? 0) > 0) {
+    parts.push(`+${effect.luckDelta} Удача`);
+  }
+  if ((effect.skillDelta ?? 0) > 0) {
+    parts.push(`+${effect.skillDelta} Маст.`);
+  }
+  return parts.join(', ') || `+${PROVISION_HEAL_AMOUNT} Выносл.`;
+}
+
+export function canUseConsumableItem(
+  state: GameState,
+  item: Pick<InventoryItem, 'name' | 'isConsumable' | 'consumableEffect'>,
+): boolean {
+  if (state.hero.stamina.current <= 0 || state.currentParagraph?.isEnding) {
+    return false;
+  }
+  const effect = resolveConsumableEffects(item);
+  if (!effect) {
+    return false;
+  }
+  const isInCombat =
+    state.phase === 'combat' || state.combat?.status === 'ongoing';
+  if (isInCombat && !effect.combatUsable) {
+    return false;
+  }
+
+  const restoresStamina =
+    (effect.staminaDelta ?? 0) > 0 &&
+    state.hero.stamina.current < state.hero.stamina.max;
+  const restoresLuck =
+    (effect.luckDelta ?? 0) > 0 &&
+    state.hero.luck.current < state.hero.luck.max;
+  const restoresSkill =
+    (effect.skillDelta ?? 0) > 0 &&
+    state.hero.skill.current < state.hero.skill.max;
+
+  return restoresStamina || restoresLuck || restoresSkill;
+}
+
 /**
  * Суммирует активные пассивные бонусы снаряжения (как из рюкзака, так и из слотов экипировки)
  * с жёсткими капами баланса 2d6 (Задачи T079, T123).
@@ -1518,13 +1683,20 @@ export function computeEquipmentBonuses(
   }
 
   if (equippedGear) {
-    const gearNames = [equippedGear.weapon, equippedGear.armor, equippedGear.shield];
-    for (const gearName of gearNames) {
-      if (!gearName) continue;
-      const norm = normalizeItemName(gearName);
+    const slotEntries: Array<{
+      readonly name: string | null;
+      readonly explicit?: InventoryItemModifiers;
+    }> = [
+      { name: equippedGear.weapon, explicit: equippedGear.weaponModifiers },
+      { name: equippedGear.armor, explicit: equippedGear.armorModifiers },
+      { name: equippedGear.shield, explicit: equippedGear.shieldModifiers },
+    ];
+    for (const slot of slotEntries) {
+      if (!slot.name) continue;
+      const norm = normalizeItemName(slot.name);
       if (!norm || countedNames.has(norm)) continue;
       countedNames.add(norm);
-      const mods = inferItemModifiers(gearName);
+      const mods = slot.explicit ?? inferItemModifiers(slot.name);
       if (!mods) continue;
       attackBonus += Math.max(0, Math.round(mods.attackBonus ?? 0));
       armorBonus += Math.max(0, Math.round(mods.armorBonus ?? 0));
@@ -3138,6 +3310,7 @@ export function applyLuckInCombat(
     hero: updatedHero,
     combat: updatedCombat,
     roundResult: updatedRoundResult,
+    luckCheckResult: luckCheck.result,
   };
 }
 
@@ -3511,6 +3684,76 @@ export function consumeProvision(state: GameState): GameState {
   };
 }
 
+/**
+ * Применение расходуемого предмета из рюкзака (зелье, эликсир, бальзам, противоядие).
+ */
+export function consumeInventoryItem(
+  state: GameState,
+  itemNameOrId: string,
+): GameState {
+  const targetNorm = normalizeItemName(itemNameOrId);
+  const itemIndex = state.inventory.findIndex(
+    (item) =>
+      item.id === itemNameOrId ||
+      (targetNorm.length > 0 && normalizeItemName(item.name) === targetNorm),
+  );
+  if (itemIndex === -1) {
+    return state;
+  }
+
+  const targetItem = state.inventory[itemIndex]!;
+  if (!canUseConsumableItem(state, targetItem)) {
+    return state;
+  }
+
+  const effect = resolveConsumableEffects(targetItem);
+  if (!effect) {
+    return state;
+  }
+
+  const nextStamina = clamp(
+    state.hero.stamina.current + (effect.staminaDelta ?? 0),
+    0,
+    state.hero.stamina.max,
+  );
+  const nextLuck = clamp(
+    state.hero.luck.current + (effect.luckDelta ?? 0),
+    0,
+    state.hero.luck.max,
+  );
+  const nextSkill = clamp(
+    state.hero.skill.current + (effect.skillDelta ?? 0),
+    1,
+    state.hero.skill.max,
+  );
+
+  const nextInventory = [
+    ...state.inventory.slice(0, itemIndex),
+    ...state.inventory.slice(itemIndex + 1),
+  ];
+
+  return {
+    ...state,
+    hero: {
+      ...state.hero,
+      skill: {
+        ...state.hero.skill,
+        current: nextSkill,
+      },
+      stamina: {
+        ...state.hero.stamina,
+        current: nextStamina,
+      },
+      luck: {
+        ...state.hero.luck,
+        current: nextLuck,
+      },
+    },
+    inventory: nextInventory,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 function applyItemRemovalToInventoryAndGear(
   inventory: readonly InventoryItem[],
   equippedGear: HeroEquipmentSlots,
@@ -3539,7 +3782,7 @@ function applyItemRemovalToInventoryAndGear(
         normRemoved === 'меч' ||
         normRemoved === 'оружие')
     ) {
-      nextGear = { ...nextGear, weapon: null };
+      nextGear = { ...nextGear, weapon: null, weaponModifiers: undefined };
       gearChanged = true;
     }
     if (
@@ -3549,7 +3792,7 @@ function applyItemRemovalToInventoryAndGear(
         normRemoved === 'доспех' ||
         normRemoved === 'броня')
     ) {
-      nextGear = { ...nextGear, armor: null };
+      nextGear = { ...nextGear, armor: null, armorModifiers: undefined };
       gearChanged = true;
     }
     if (
@@ -3557,7 +3800,7 @@ function applyItemRemovalToInventoryAndGear(
       (normalizeItemName(nextGear.shield) === normRemoved ||
         normRemoved === 'щит')
     ) {
-      nextGear = { ...nextGear, shield: null };
+      nextGear = { ...nextGear, shield: null, shieldModifiers: undefined };
       gearChanged = true;
     }
     if (
@@ -3656,20 +3899,85 @@ export function applyParagraphEffects(
     nextGear = removalOutcome.equippedGear;
   }
 
+  const modifierSpecByName = new Map<string, ItemModifierSpec>();
+  for (const spec of effects.itemModifiers ?? []) {
+    const specNorm = normalizeItemName(spec.itemName);
+    if (specNorm) {
+      modifierSpecByName.set(specNorm, spec);
+    }
+  }
+
+  const mergeModifiersForItem = (
+    itemName: string,
+    spec?: ItemModifierSpec,
+  ): InventoryItemModifiers | undefined => {
+    const inferred = inferItemModifiers(itemName);
+    if (!spec) {
+      return inferred;
+    }
+    const explicit = sanitizeInventoryItemModifiers({
+      attackBonus: spec.attackBonus,
+      armorBonus: spec.armorBonus,
+      luckThresholdBonus: spec.luckThresholdBonus,
+    });
+    if (!explicit) {
+      return inferred;
+    }
+    return sanitizeInventoryItemModifiers({
+      attackBonus: explicit.attackBonus ?? inferred?.attackBonus,
+      armorBonus: explicit.armorBonus ?? inferred?.armorBonus,
+      luckThresholdBonus: explicit.luckThresholdBonus ?? inferred?.luckThresholdBonus,
+    });
+  };
+
+  const resolveSpecConsumable = (
+    itemName: string,
+    spec?: ItemModifierSpec,
+  ): { isConsumable?: boolean; consumableEffect?: ConsumableEffects } => {
+    const explicitEffect = sanitizeConsumableEffects(
+      spec
+        ? {
+            staminaDelta: spec.staminaRestore,
+            luckDelta: spec.luckRestore,
+            skillDelta: spec.skillRestore,
+            combatUsable: spec.combatUsable,
+          }
+        : undefined,
+    );
+    const inferredEffect = resolveConsumableEffects({
+      name: itemName,
+      isConsumable: spec?.isConsumable,
+      consumableEffect: explicitEffect,
+    });
+    if (inferredEffect) {
+      return {
+        isConsumable: true,
+        consumableEffect: inferredEffect,
+      };
+    }
+    return {};
+  };
+
   if (effects.itemsAdded && effects.itemsAdded.length > 0) {
     for (const rawName of effects.itemsAdded) {
       const trimmed = rawName.trim();
       if (!trimmed) continue;
       const normalized = normalizeItemName(trimmed);
+      const spec = modifierSpecByName.get(normalized);
       const slotCategory = classifyEquipmentSlotItem(trimmed);
 
       if (slotCategory === 'weapon') {
         if (isStarterWeaponName(normalized)) {
           if (nextGear.weapon === null) {
-            nextGear = { ...nextGear, weapon: 'Меч' };
+            nextGear = { ...nextGear, weapon: 'Меч', weaponModifiers: undefined };
           }
         } else {
-          nextGear = { ...nextGear, weapon: trimmed };
+          const weaponModifiers = mergeModifiersForItem(trimmed, spec);
+          nextGear = {
+            ...nextGear,
+            weapon: trimmed,
+            weaponModifiers,
+          };
           nextInventory = nextInventory.filter(
             (item) => normalizeItemName(item.name) !== normalized,
           );
@@ -3680,10 +3988,19 @@ export function applyParagraphEffects(
       if (slotCategory === 'armor') {
         if (isStarterArmorName(normalized)) {
           if (nextGear.armor === null) {
-            nextGear = { ...nextGear, armor: 'Кожаный доспех' };
+            nextGear = {
+              ...nextGear,
+              armor: 'Кожаный доспех',
+              armorModifiers: undefined,
+            };
           }
         } else {
-          nextGear = { ...nextGear, armor: trimmed };
+          const armorModifiers = mergeModifiersForItem(trimmed, spec);
+          nextGear = {
+            ...nextGear,
+            armor: trimmed,
+            armorModifiers,
+          };
           nextInventory = nextInventory.filter(
             (item) => normalizeItemName(item.name) !== normalized,
           );
@@ -3692,7 +4009,12 @@ export function applyParagraphEffects(
       }
 
       if (slotCategory === 'shield') {
-        nextGear = { ...nextGear, shield: trimmed };
+        const shieldModifiers = mergeModifiersForItem(trimmed, spec);
+        nextGear = {
+          ...nextGear,
+          shield: trimmed,
+          shieldModifiers,
+        };
         nextInventory = nextInventory.filter(
           (item) => normalizeItemName(item.name) !== normalized,
         );
@@ -3709,19 +4031,83 @@ export function applyParagraphEffects(
         continue;
       }
 
-      const exists = nextInventory.some(
+      const mergedModifiers = mergeModifiersForItem(trimmed, spec);
+      const consumableData = resolveSpecConsumable(trimmed, spec);
+      const itemDescription =
+        typeof spec?.description === 'string' && spec.description.trim()
+          ? spec.description.trim()
+          : undefined;
+      const isScroll = normalized.includes('свиток');
+
+      const existingIdx = nextInventory.findIndex(
         (item) => normalizeItemName(item.name) === normalized,
       );
-      if (!exists) {
-        const inferredModifiers = inferItemModifiers(trimmed);
+      if (existingIdx === -1) {
         nextInventory.push({
           id: `item-${slugifyItemId(trimmed)}`,
           name: trimmed,
-          isQuestItem: true,
-          ...(inferredModifiers ? { modifiers: inferredModifiers } : {}),
+          ...(itemDescription ? { description: itemDescription } : {}),
+          isQuestItem: !consumableData.isConsumable && !isScroll,
+          ...(mergedModifiers ? { modifiers: mergedModifiers } : {}),
+          ...consumableData,
         });
+      } else if (spec) {
+        const prev = nextInventory[existingIdx]!;
+        nextInventory[existingIdx] = {
+          ...prev,
+          ...(itemDescription ? { description: itemDescription } : {}),
+          ...(mergedModifiers ? { modifiers: mergedModifiers } : {}),
+          ...consumableData,
+        };
       }
     }
+  }
+
+  // Если AI передал itemModifiers для уже экипированного или находящегося в рюкзаке предмета
+  if (modifierSpecByName.size > 0) {
+    if (nextGear.weapon) {
+      const spec = modifierSpecByName.get(normalizeItemName(nextGear.weapon));
+      if (spec) {
+        nextGear = {
+          ...nextGear,
+          weaponModifiers: mergeModifiersForItem(nextGear.weapon, spec),
+        };
+      }
+    }
+    if (nextGear.armor) {
+      const spec = modifierSpecByName.get(normalizeItemName(nextGear.armor));
+      if (spec) {
+        nextGear = {
+          ...nextGear,
+          armorModifiers: mergeModifiersForItem(nextGear.armor, spec),
+        };
+      }
+    }
+    if (nextGear.shield) {
+      const spec = modifierSpecByName.get(normalizeItemName(nextGear.shield));
+      if (spec) {
+        nextGear = {
+          ...nextGear,
+          shieldModifiers: mergeModifiersForItem(nextGear.shield, spec),
+        };
+      }
+    }
+    nextInventory = nextInventory.map((item) => {
+      const spec = modifierSpecByName.get(normalizeItemName(item.name));
+      if (!spec) return item;
+      const mergedModifiers = mergeModifiersForItem(item.name, spec);
+      const consumableData = resolveSpecConsumable(item.name, spec);
+      const itemDescription =
+        typeof spec.description === 'string' && spec.description.trim()
+          ? spec.description.trim()
+          : item.description;
+      return {
+        ...item,
+        ...(itemDescription ? { description: itemDescription } : {}),
+        ...(mergedModifiers ? { modifiers: mergedModifiers } : {}),
+        ...consumableData,
+      };
+    });
   }
 
   const { chronicleMemory, clues } = applyChronicleUpdates(state, effects);
@@ -4204,33 +4590,58 @@ export function normalizeLoadedGameState(state: GameState): GameState {
   };
 
   let equippedGear: HeroEquipmentSlots;
-  let migratedInventory: readonly InventoryItem[] = state.inventory;
+  let migratedInventory: readonly InventoryItem[] = state.inventory.map((item) => {
+    const cleanModifiers = sanitizeInventoryItemModifiers(item.modifiers);
+    const cleanConsumableEffect = sanitizeConsumableEffects(item.consumableEffect);
+    return {
+      ...item,
+      ...(cleanModifiers ? { modifiers: cleanModifiers } : {}),
+      ...(item.isConsumable === true ? { isConsumable: true } : {}),
+      ...(cleanConsumableEffect ? { consumableEffect: cleanConsumableEffect } : {}),
+    };
+  });
 
   if (state.equippedGear && typeof state.equippedGear === 'object') {
     const rawGear = state.equippedGear;
+    const weapon =
+      typeof rawGear.weapon === 'string' && rawGear.weapon.trim()
+        ? rawGear.weapon.trim()
+        : null;
+    const armor =
+      typeof rawGear.armor === 'string' && rawGear.armor.trim()
+        ? rawGear.armor.trim()
+        : null;
+    const shield =
+      typeof rawGear.shield === 'string' && rawGear.shield.trim()
+        ? rawGear.shield.trim()
+        : null;
+    const weaponModifiers = weapon
+      ? sanitizeInventoryItemModifiers(rawGear.weaponModifiers)
+      : undefined;
+    const armorModifiers = armor
+      ? sanitizeInventoryItemModifiers(rawGear.armorModifiers)
+      : undefined;
+    const shieldModifiers = shield
+      ? sanitizeInventoryItemModifiers(rawGear.shieldModifiers)
+      : undefined;
     equippedGear = {
-      weapon:
-        typeof rawGear.weapon === 'string' && rawGear.weapon.trim()
-          ? rawGear.weapon.trim()
-          : null,
-      armor:
-        typeof rawGear.armor === 'string' && rawGear.armor.trim()
-          ? rawGear.armor.trim()
-          : null,
-      shield:
-        typeof rawGear.shield === 'string' && rawGear.shield.trim()
-          ? rawGear.shield.trim()
-          : null,
+      weapon,
+      armor,
+      shield,
+      ...(weaponModifiers ? { weaponModifiers } : {}),
+      ...(armorModifiers ? { armorModifiers } : {}),
+      ...(shieldModifiers ? { shieldModifiers } : {}),
       hasBackpack: rawGear.hasBackpack !== false,
       hasFlask: rawGear.hasFlask !== false,
     };
   } else {
     let migratedGear: HeroEquipmentSlots = createDefaultEquippedGear();
     const keptItems: InventoryItem[] = [];
-    for (const item of state.inventory) {
+    for (const item of migratedInventory) {
       const trimmedName = item.name.trim();
       const norm = normalizeItemName(trimmedName);
       const slotCategory = classifyEquipmentSlotItem(trimmedName);
+      const itemMods = sanitizeInventoryItemModifiers(item.modifiers);
       if (slotCategory === 'backpack') {
         migratedGear = { ...migratedGear, hasBackpack: true };
         continue;
@@ -4240,18 +4651,30 @@ export function normalizeLoadedGameState(state: GameState): GameState {
         continue;
       }
       if (slotCategory === 'shield') {
-        migratedGear = { ...migratedGear, shield: trimmedName };
+        migratedGear = {
+          ...migratedGear,
+          shield: trimmedName,
+          ...(itemMods ? { shieldModifiers: itemMods } : {}),
+        };
         continue;
       }
       if (slotCategory === 'armor') {
         if (!isStarterArmorName(norm)) {
-          migratedGear = { ...migratedGear, armor: trimmedName };
+          migratedGear = {
+            ...migratedGear,
+            armor: trimmedName,
+            ...(itemMods ? { armorModifiers: itemMods } : {}),
+          };
         }
         continue;
       }
       if (slotCategory === 'weapon') {
         if (!isStarterWeaponName(norm)) {
-          migratedGear = { ...migratedGear, weapon: trimmedName };
+          migratedGear = {
+            ...migratedGear,
+            weapon: trimmedName,
+            ...(itemMods ? { weaponModifiers: itemMods } : {}),
+          };
         }
         continue;
       }
